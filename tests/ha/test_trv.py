@@ -1,0 +1,269 @@
+"""Per-TRV behaviour inside a room (specs: valve-command-mapping, trv-setup, crack-point-learning)."""
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
+from pytest_homeassistant_custom_component.common import async_capture_events, async_mock_service
+
+from custom_components.trv_crack_point.const import DOMAIN
+
+from .helpers import (
+    A,
+    CLOSING,
+    OPENING,
+    SELECT,
+    TRV,
+    fix_demand,
+    follow_writes,
+    openings,
+    pairs,
+    set_onboard,
+    set_room,
+    setup_room,
+    tick,
+    trv_of,
+)
+
+
+async def test_demand_50_writes_pair(hass: HomeAssistant):
+    entry = await setup_room(hass)
+    calls = async_mock_service(hass, "number", "set_value")
+    fix_demand(entry, 50)
+    await hass.async_block_till_done()
+    assert pairs(calls) == [(OPENING, 22), (CLOSING, 78)]
+
+
+async def test_redundant_write_suppressed(hass: HomeAssistant):
+    entry = await setup_room(hass, opening=21, closing=79)
+    calls = async_mock_service(hass, "number", "set_value")
+    fix_demand(entry, 10)  # maps to 21, TRV already at 21/79
+    fix_demand(entry, 20)
+    await hass.async_block_till_done()
+    assert calls == []
+
+
+async def test_crack_change_reapplies(hass: HomeAssistant):
+    entry = await setup_room(hass, opening=22, closing=78)
+    calls = async_mock_service(hass, "number", "set_value")
+    fix_demand(entry, 50)
+    await hass.async_block_till_done()
+    assert calls == []
+    events = async_capture_events(hass, "logbook_entry")
+    c = trv_of(entry)
+    c.set_crack_manual(22)
+    await hass.async_block_till_done()
+    assert pairs(calls) == [(OPENING, 23), (CLOSING, 77)]
+    assert "manual" in events[-1].data["message"]
+    assert c.learner.history[-1]["cause"] == "manual"
+
+
+async def test_unavailable_then_available_sends_once(hass: HomeAssistant):
+    """Scenario: One TRV drops off the Zigbee network (single TRV part)."""
+    entry = await setup_room(hass)
+    calls = async_mock_service(hass, "number", "set_value")
+    fix_demand(entry, 50)
+    await hass.async_block_till_done()
+    calls.clear()
+    hass.states.async_set(OPENING, "unavailable")
+    entry.runtime_data.set_hvac_mode("off")
+    await hass.async_block_till_done()
+    assert calls == []
+    hass.states.async_set(OPENING, "22")
+    await hass.async_block_till_done()
+    assert pairs(calls) == [(OPENING, 20), (CLOSING, 80)]
+    hass.states.async_set(CLOSING, "78")  # unrelated state event: no second write
+    await hass.async_block_till_done()
+    assert len(calls) == 2
+
+
+async def test_limit_steps_down(hass: HomeAssistant, freezer):
+    entry = await setup_room(hass, opening=23, closing=77)
+    calls = follow_writes(hass)
+    c = trv_of(entry)
+    fix_demand(entry, 90)
+    await hass.async_block_till_done()
+    assert c.applied == 23
+    set_onboard(hass, 35.2)
+    await hass.async_block_till_done()
+    assert c.applied == 22
+    await tick(hass, freezer, 5)
+    assert c.applied == 22
+    await tick(hass, freezer, 5)
+    assert c.applied == 21
+    assert openings(calls) == [22, 21]
+    assert hass.states.get(A.ours("sensor", "learning_status")).state == "limiting"
+
+
+async def test_restart_restores_crack_point_and_cap(hass: HomeAssistant):
+    entry = await setup_room(hass)
+    c = trv_of(entry)
+    c.set_crack_manual(22)
+    c.limiter.cap = 21
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    c2 = trv_of(entry)
+    assert c2 is not c
+    assert c2.learner.crack == 22
+    assert c2.limiter.cap == 21
+
+
+async def test_recalibrate(hass: HomeAssistant):
+    entry = await setup_room(hass)
+    entry.runtime_data.options["recalibration_delay_seconds"] = 0
+    calls = async_mock_service(hass, "number", "set_value")
+    fix_demand(entry, 50)
+    await hass.async_block_till_done()
+    calls.clear()
+    events = async_capture_events(hass, "logbook_entry")
+    await hass.services.async_call(
+        "button", "press", {"entity_id": A.ours("button", "recalibrate_valve")}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert openings(calls) == [100, 0, 22]
+    assert any("recalibrated" in e.data["message"] for e in events)
+
+
+async def test_external_sensor_raises_issue_and_gates(hass: HomeAssistant):
+    entry = await setup_room(hass)
+    c = trv_of(entry)
+    hass.states.async_set(SELECT, "external")
+    await hass.async_block_till_done()
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, f"external_sensor_{c.key}") is not None
+    assert c.status == "gated"
+    hass.states.async_set(SELECT, "internal")
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, f"external_sensor_{c.key}") is None
+
+
+async def test_raw_onboard_sensor_removes_offset(hass: HomeAssistant):
+    await setup_room(hass)
+    set_onboard(hass, 26.0, offset=-4.0)  # TRV reports 22.0
+    await hass.async_block_till_done()
+    assert hass.states.get(TRV).attributes["current_temperature"] == 22.0
+    assert float(hass.states.get(A.ours("sensor", "onboard_temperature")).state) == 26.0
+
+
+async def test_calibrate_refused_when_room_warm(hass: HomeAssistant):
+    entry = await setup_room(hass)
+    set_room(hass, 21.2)
+    await hass.async_block_till_done()
+    c = trv_of(entry)
+    c.press_calibrate()
+    assert c.calibration is None
+    assert "room at or above target" in c.calibration_note
+
+
+async def test_calibration_runs_and_sets_crack(hass: HomeAssistant, freezer):
+    entry = await setup_room(hass)
+    c = trv_of(entry)
+    calls = async_mock_service(hass, "number", "set_value")
+    fix_demand(entry, 50)
+    set_onboard(hass, 21.0)
+    c.press_calibrate()
+    await hass.async_block_till_done()
+    assert c.status == "calibrating" and c.applied == 19
+    await tick(hass, freezer, 121)  # settle
+    for _ in range(31):  # hold at 19: no rise
+        await tick(hass, freezer, 1)
+    assert c.calibration.opening == 20
+    for i in range(31):  # hold at 20: rise 1.5 K
+        set_onboard(hass, 21.0 + 1.5 * i / 30)
+        await tick(hass, freezer, 1)
+    assert c.calibration is None
+    assert c.learner.crack == 20
+    assert c.learner.history[-1]["cause"] == "calibration"
+    assert c.applied == 21  # demand 50 with crack 20
+    assert calls
+
+
+async def test_learning_switch_cancels_calibration(hass: HomeAssistant):
+    entry = await setup_room(hass)
+    c = trv_of(entry)
+    c.press_calibrate()
+    assert c.calibration is not None
+    await hass.services.async_call("switch", "turn_off", {"entity_id": A.ours("switch", "learning")}, blocking=True)
+    assert c.calibration is None and c.learner.crack == 21
+    assert c.status == "idle"
+
+
+async def test_limit_number_updates_without_reload(hass: HomeAssistant):
+    entry = await setup_room(hass)
+    c = trv_of(entry)
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": A.ours("number", "onboard_temperature_limit"), "value": 32}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert trv_of(entry) is c
+    assert c.limit == 32.0
+    assert entry.options["trvs"][0]["onboard_limit"] == 32.0
+
+
+# ---- Automatic crack point calibration
+
+
+async def _hold(hass, freezer, rise_k: float, base: float = 21.0) -> None:
+    for i in range(31):
+        set_onboard(hass, base + rise_k * i / 30)
+        await tick(hass, freezer, 1)
+
+
+async def test_new_trv_searches_crack_point_by_itself(hass: HomeAssistant, freezer):
+    """Scenario: Crack point left empty - a search starts once the room is below target."""
+    set_room(hass, 21.2)
+    entry = await setup_room(hass, calibrated=False, room=21.2)
+    c = trv_of(entry)
+    async_mock_service(hass, "number", "set_value")
+    set_onboard(hass, 21.0)
+    await tick(hass, freezer, 5)
+    assert c.calibration is None and c.gate_reason == "waiting for crack point calibration"
+
+    set_room(hass, 20.5)
+    await tick(hass, freezer, 1)
+    assert c.status == "calibrating" and c.calibration.search and c.applied == 10
+    await tick(hass, freezer, 121)  # settle
+    for _ in range(3):  # 10, 11, 12: no flow
+        await _hold(hass, freezer, 0.0)
+    assert c.calibration.opening == 13
+    await _hold(hass, freezer, 1.5)
+    assert c.calibration is None
+    assert c.learner.calibrated and c.learner.crack == 13 and c.learner.bounds == (10, 16)
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert trv_of(entry).learner.calibrated and trv_of(entry).learner.crack == 13
+
+
+async def test_search_no_flow_raises_issue_and_waits(hass: HomeAssistant, freezer):
+    entry = await setup_room(hass, calibrated=False)
+    c = trv_of(entry)
+    async_mock_service(hass, "number", "set_value")
+    set_onboard(hass, 21.0)
+    from custom_components.trv_crack_point.core.calibration import CalibrationSettings
+
+    c.calibration = None
+    entry.runtime_data.searching_key = None
+    c._calibration_settings = lambda: CalibrationSettings(search_start=38, search_max=39, settle_time_s=60)
+    await tick(hass, freezer, 1)
+    assert c.calibration is not None and c.calibration.search
+    for _ in range(5):
+        await _hold(hass, freezer, 0.0)
+    assert c.calibration is None and not c.learner.calibrated
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"calibration_no_flow_{c.key}") is not None
+    retry = c.auto_retry_at
+    left_min = int((retry - entry.runtime_data._now()) / 60)
+    assert left_min > 20 * 60  # about 24 h after the search ended
+    await tick(hass, freezer, left_min - 1)
+    assert c.calibration is None  # waits 24 h before searching again
+    await tick(hass, freezer, 3)
+    assert c.calibration is not None
+
+
+async def test_manual_crack_point_cancels_search_and_counts_as_calibrated(hass: HomeAssistant, freezer):
+    entry = await setup_room(hass, calibrated=False)
+    c = trv_of(entry)
+    set_onboard(hass, 21.0)
+    await tick(hass, freezer, 1)
+    assert c.calibration is not None
+    c.set_crack_manual(24)
+    assert c.calibration is None and c.learner.calibrated and c.learner.bounds == (21, 27)
+    assert entry.runtime_data.searching_key is None

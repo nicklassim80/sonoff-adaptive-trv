@@ -1,0 +1,829 @@
+"""Per-TRV runtime inside a room: mapping, calm stepping, limit, learning, calibration, exercise."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import CALLBACK_TYPE, Event, State, callback
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_CALIBRATION,
+    CONF_CLOSED_OFFSET,
+    CONF_CLOSING,
+    CONF_COOLDOWN_H,
+    CONF_CRACK,
+    CONF_DAILY_EXERCISE,
+    CONF_EVIDENCE,
+    CONF_EXERCISE_OUTDOOR_C,
+    CONF_EXERCISE_TIME,
+    CONF_FLOW_K,
+    CONF_HEAT_SOURCE,
+    CONF_HOLD_MIN,
+    CONF_HYSTERESIS,
+    CONF_LEAK_K,
+    CONF_LIMIT,
+    CONF_LIMIT_MARGIN,
+    CONF_LIMIT_STEP_MIN,
+    CONF_MIN_MOVE_MIN,
+    CONF_NO_FLOW_K,
+    CONF_OPEN_SPAN,
+    CONF_OPENING,
+    CONF_RANGE,
+    CONF_RECAL_DELAY_S,
+    CONF_RESTING_OVERRIDE,
+    CONF_RETRY_MIN,
+    CONF_ROOM_TOL_K,
+    CONF_SEARCH_MAX,
+    CONF_SEARCH_START,
+    CONF_SENSOR_SELECT,
+    CONF_SETTLE_MIN,
+    CONF_TRV,
+    CONF_TRVS,
+    DEFAULT_CRACK,
+    DEFAULT_LIMIT,
+    DOMAIN,
+    EVENT_CRACK_CHANGED,
+    HEAT_SOURCE_ON_STATES,
+    ISSUE_EXTERNAL,
+    ISSUE_NO_FLOW,
+    KNOB_DEBOUNCE_S,
+    STATUS_BOUND,
+    STATUS_CALIBRATING,
+    STATUS_GATED,
+    STATUS_IDLE,
+    STATUS_LIMITING,
+    STATUS_OBSERVING,
+    STORAGE_VERSION,
+)
+from .core.calibration import (
+    RESULT_ABORTED,
+    RESULT_CANCELLED,
+    RESULT_FOUND,
+    RESULT_NO_FLOW,
+    Calibration,
+    CalibrationSettings,
+    refuse_reason,
+)
+from .core.exercise import DAILY, STROKE, ExercisePlanner, ExerciseSettings
+from .core.gating import LIMITING, GateInputs, gate
+from .core.learner import CAUSE_CALIBRATION, CAUSE_MANUAL, EVENT_BOUND, EVENT_CHANGED, Learner, LearnerSettings, Sample
+from .core.limiter import Limiter
+from .core.mapping import (
+    CAUSE_CALIBRATION as MOVE_CALIBRATION,
+    CAUSE_EXERCISE,
+    CAUSE_LIMIT,
+    CAUSE_REGULATION,
+    Band,
+    CalmStepper,
+    MoveCounter,
+    WriteGate,
+    apply_cap,
+    valve_pair,
+)
+from .core.onboard import OnboardReading
+
+if TYPE_CHECKING:
+    from .room import RoomController
+
+_LOGGER = logging.getLogger(__name__)
+
+AUTO_RETRY_NO_FLOW_S = 24 * 3600
+AUTO_RETRY_ABORTED_S = 3600
+
+
+def _float(state: State | None, attribute: str | None = None) -> float | None:
+    if state is None:
+        return None
+    raw = state.attributes.get(attribute) if attribute else state.state
+    if raw in (None, STATE_UNKNOWN, STATE_UNAVAILABLE, ""):
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def available(state: State | None) -> bool:
+    return state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+
+
+def parse_time(value: str) -> tuple[int, int]:
+    parts = str(value).split(":")
+    return int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+
+
+class TrvController:
+    """Runtime for one TRV of a room. Driven by the room's tick and demand."""
+
+    def __init__(self, room: RoomController, key: str, cfg: dict[str, Any]) -> None:
+        self.room = room
+        self.hass = room.hass
+        self.key = key
+        self.cfg = cfg
+        self.trv: str = cfg[CONF_TRV]
+        self.opening_entity: str = cfg[CONF_OPENING]
+        self.closing_entity: str | None = cfg.get(CONF_CLOSING)
+        self.calibration_entity: str | None = cfg.get(CONF_CALIBRATION)
+        self.sensor_select_entity: str | None = cfg.get(CONF_SENSOR_SELECT)
+        self.limit: float = float(cfg.get(CONF_LIMIT, DEFAULT_LIMIT))
+
+        self._store: Store = Store(self.hass, STORAGE_VERSION, f"{DOMAIN}.{key}")
+        initial = cfg.get(CONF_CRACK)
+        self.learner = Learner(
+            int(initial) if initial is not None else DEFAULT_CRACK,
+            settings=self._learner_settings(),
+            calibrated=initial is not None,
+        )
+        self.limiter = Limiter()
+        self.stepper = CalmStepper()
+        self.moves = MoveCounter()
+        self.exercise = ExercisePlanner()
+        self.write_gate = WriteGate(retry_interval_s=self.opt(CONF_RETRY_MIN) * 60)
+        self.learning_on = True
+
+        self.mapped: int | None = None
+        self.applied: int | None = None
+        self.reading = OnboardReading(None, 0.0, False)
+        self.calibration: Calibration | None = None
+        self.calibration_note: str | None = None
+        self.calibration_auto = False
+        self.auto_retry_at: float | None = None
+        self.recalibrating = False
+        self.exercising: str | None = None
+        self.exercise_note: str | None = None
+        self.gate_reason: str | None = None
+        self._was_limiting = False
+        self._was_external = False
+        self._last_sent: int | None = None
+        self._sent_setpoint: float | None = None
+        self._setpoint_sent_at: float | None = None
+        self._mode_sent_at: float | None = None
+        self._knob_cancel: CALLBACK_TYPE | None = None
+
+        self._unsubs: list[Callable[[], None]] = []
+        self._listeners: list[Callable[[], None]] = []
+        self._tasks: set[asyncio.Task] = set()
+        self._writing = False
+
+    # ------------------------------------------------------------------ settings
+
+    def opt(self, key: str) -> Any:
+        return self.room.options[key]
+
+    @property
+    def name(self) -> str:
+        state = self.hass.states.get(self.trv)
+        return (state.name if state is not None else None) or self.trv
+
+    def _learner_settings(self) -> LearnerSettings:
+        o = self.room.options
+        return LearnerSettings(
+            hold_time_s=o[CONF_HOLD_MIN] * 60,
+            settle_time_s=o[CONF_SETTLE_MIN] * 60,
+            flow_threshold_k=o[CONF_FLOW_K],
+            no_flow_threshold_k=o[CONF_NO_FLOW_K],
+            leak_margin_k=o[CONF_LEAK_K],
+            room_tolerance_k=o[CONF_ROOM_TOL_K],
+            required_evidence=int(o[CONF_EVIDENCE]),
+            cooldown_s=o[CONF_COOLDOWN_H] * 3600,
+            learning_range=int(o[CONF_RANGE]),
+            resting_override_k=o.get(CONF_RESTING_OVERRIDE),
+        )
+
+    def _calibration_settings(self) -> CalibrationSettings:
+        o = self.room.options
+        return CalibrationSettings(
+            settle_time_s=o[CONF_SETTLE_MIN] * 60,
+            hold_time_s=o[CONF_HOLD_MIN] * 60,
+            flow_threshold_k=o[CONF_FLOW_K],
+            learning_range=int(o[CONF_RANGE]),
+            search_start=int(o[CONF_SEARCH_START]),
+            search_max=int(o[CONF_SEARCH_MAX]),
+        )
+
+    def _exercise_settings(self) -> ExerciseSettings:
+        hour, minute = parse_time(self.opt(CONF_EXERCISE_TIME))
+        return ExerciseSettings(
+            hour=hour,
+            minute=minute,
+            outdoor_threshold_c=float(self.opt(CONF_EXERCISE_OUTDOOR_C)),
+            daily_on=bool(self.opt(CONF_DAILY_EXERCISE)),
+        )
+
+    @property
+    def band(self) -> Band:
+        return Band(self.learner.crack, int(self.opt(CONF_CLOSED_OFFSET)), int(self.opt(CONF_OPEN_SPAN)))
+
+    # ------------------------------------------------------------------ lifecycle
+
+    async def async_start(self) -> None:
+        stored = await self._store.async_load()
+        if stored:
+            self.learner = Learner.from_dict(stored["learner"], self._learner_settings())
+            self.limiter = Limiter.from_dict(stored.get("limiter"))
+            self.stepper = CalmStepper.from_dict(stored.get("stepper"))
+            self.moves = MoveCounter.from_dict(stored.get("moves"))
+            self.exercise = ExercisePlanner.from_dict(stored.get("exercise"))
+            self.learning_on = bool(stored.get("learning_on", True))
+            self.auto_retry_at = stored.get("auto_retry_at")
+            sp = stored.get("sent_setpoint")
+            self._sent_setpoint = float(sp) if sp is not None else None
+        tracked = [e for e in (self.trv, self.opening_entity, self.closing_entity, self.calibration_entity, self.sensor_select_entity) if e]
+        self._unsubs.append(async_track_state_change_event(self.hass, tracked, self._on_state_event))
+        self.read_onboard()
+        self._save()
+
+    async def async_stop(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        if self._knob_cancel:
+            self._knob_cancel()
+        for task in list(self._tasks):
+            task.cancel()
+        kept = [c.get(CONF_TRV) for c in self.room.entry.options.get(CONF_TRVS, [])]
+        if self.trv in kept:
+            await self._store.async_save(self._as_dict())
+        else:  # removed from the room: forget its learning state
+            await self._store.async_remove()
+
+    async def async_remove_store(self) -> None:
+        await self._store.async_remove()
+
+    # ------------------------------------------------------------------ listeners
+
+    @callback
+    def add_listener(self, update: Callable[[], None]) -> Callable[[], None]:
+        self._listeners.append(update)
+
+        def remove() -> None:
+            self._listeners.remove(update)
+
+        return remove
+
+    @callback
+    def notify(self) -> None:
+        for update in list(self._listeners):
+            update()
+
+    # ------------------------------------------------------------------ inputs from entities
+
+    @callback
+    def set_crack_manual(self, value: int) -> None:
+        """A crack point set by hand counts as calibrated: learning re-centres on it."""
+        if self.calibration is not None and self.calibration.active:
+            self._end_calibration_now("cancelled: crack point set by hand")
+        event = self.learner.recentre(int(value), self._now(), CAUSE_MANUAL)
+        if event is not None:
+            self._crack_changed(event.data)
+        self._update_issue(ISSUE_NO_FLOW, False)
+        self._save()
+        self.evaluate(observe=False)
+
+    @callback
+    def set_learning(self, on: bool) -> None:
+        self.learning_on = on
+        if not on and self.calibration is not None and self.calibration.active:
+            self._end_calibration_now("cancelled")
+        self._save()
+        self.evaluate(observe=False)
+
+    @callback
+    def set_limit(self, value: float) -> None:
+        self.limit = float(value)
+        self.room.set_trv_limit(self, self.limit)
+        self.evaluate(observe=False)
+
+    @callback
+    def press_calibrate(self) -> None:
+        if self.calibration is not None and self.calibration.active:
+            self._end_calibration_now("cancelled")
+            if not self.learner.calibrated:
+                self.auto_retry_at = self._now() + AUTO_RETRY_NO_FLOW_S
+                self._save()
+            self.evaluate(observe=False)
+            return
+        reason = refuse_reason(self.room.room_temperature, self.room.target)
+        if reason is not None:
+            self.calibration_note = f"not started: {reason}"
+            self.notify()
+            return
+        self._start_calibration(auto=False)
+        self.evaluate(observe=False)
+
+    @callback
+    def press_recalibrate(self) -> None:
+        if self.recalibrating or self.exercising:
+            return
+        self._spawn(self._recalibrate())
+
+    # ------------------------------------------------------------------ events
+
+    @callback
+    def _on_state_event(self, event: Event) -> None:
+        self.read_onboard()
+        if event.data.get("entity_id") == self.trv:
+            self._check_trv_setpoint(event.data.get("new_state"))
+        self.evaluate(observe=False)
+
+    # ------------------------------------------------------------------ core loop
+
+    def _now(self) -> float:
+        return dt_util.utcnow().timestamp()
+
+    @property
+    def busy(self) -> bool:
+        """Calibrating, searching, recalibrating or exercising (exercise is postponed then)."""
+        return (
+            (self.calibration is not None and self.calibration.active)
+            or self.recalibrating
+            or self.exercising is not None
+        )
+
+    @property
+    def trv_available(self) -> bool:
+        return available(self.hass.states.get(self.opening_entity))
+
+    def read_onboard(self) -> None:
+        trv = self.hass.states.get(self.trv)
+        reported = _float(trv, "current_temperature") if available(trv) else None
+        offset = _float(self.hass.states.get(self.calibration_entity)) if self.calibration_entity else None
+        select = self.hass.states.get(self.sensor_select_entity) if self.sensor_select_entity else None
+        self.reading = OnboardReading.from_states(reported, offset, select.state if select else None)
+        self._update_issue(ISSUE_EXTERNAL, self.reading.external)
+        if self.reading.external != self._was_external:
+            self._was_external = self.reading.external
+            self._log(
+                "learning paused: the TRV uses an external temperature sensor"
+                if self.reading.external
+                else "learning resumed: the TRV uses its internal sensor again"
+            )
+
+    def _heat_source_on(self) -> bool | None:
+        entity = self.room.options.get(CONF_HEAT_SOURCE)
+        if not entity:
+            return None
+        st = self.hass.states.get(entity)
+        if not available(st):
+            return False
+        assert st is not None
+        return st.state.lower() in HEAT_SOURCE_ON_STATES
+
+    @property
+    def limited(self) -> bool:
+        return self.mapped is not None and self.limiter.is_limiting(self.mapped)
+
+    def _start_calibration(self, auto: bool) -> None:
+        centre = self.learner.crack if self.learner.calibrated else None
+        self.calibration = Calibration(centre, self._now(), self._calibration_settings())
+        self.calibration_auto = auto
+        self.calibration_note = "running"
+        kind = "searching for the crack point" if self.calibration.search else "checking the crack point"
+        self._log(
+            f"{'automatic ' if auto else ''}calibration started ({kind}): settling at "
+            f"{self.calibration.start_opening} %, then stepping up to at most {self.calibration.max_opening} %"
+        )
+        self.learner.restart_hold()
+
+    def _end_calibration_now(self, note: str) -> None:
+        assert self.calibration is not None
+        self.calibration.cancel()
+        searched_auto = self.calibration.search and self.calibration_auto
+        self.calibration = None
+        self.calibration_note = note
+        self._log(f"calibration {note}")
+        if searched_auto:
+            self.room.search_ended(self)
+
+    def _maybe_auto_calibrate(self, now: float) -> None:
+        room, target = self.room.room_temperature, self.room.target
+        if (
+            self.learner.calibrated
+            or not self.learning_on
+            or self.recalibrating
+            or self.exercising
+            or (self.calibration is not None and self.calibration.active)
+            or (self.auto_retry_at is not None and now < self.auto_retry_at)
+            or not self.room.heating
+            or not self.reading.usable
+            or self._heat_source_on() is False
+            or refuse_reason(room, target) is not None
+            or not self.room.may_start_search(self)
+        ):
+            return
+        self.auto_retry_at = None
+        self._start_calibration(auto=True)
+
+    @callback
+    def evaluate(self, observe: bool) -> None:
+        """Run one step. `observe` once per minute (room tick): learning and calibration advance."""
+        if self.recalibrating or self.exercising:
+            self.notify()
+            return
+        now = self._now()
+        band = self.band
+        raw = self.reading.raw if self.reading.usable else None
+        room, target, heating = self.room.room_temperature, self.room.target, self.room.heating
+
+        if observe:
+            self._maybe_auto_calibrate(now)
+
+        if self.calibration is not None and self.calibration.active:
+            if observe:
+                outcome = self.calibration.tick(now, raw, self.limit)
+                if outcome is not None:
+                    self._finish_calibration(outcome)
+            if self.calibration is not None and self.calibration.active:
+                self.mapped = self.applied = self.calibration.opening
+                self._write(self.applied, now, MOVE_CALIBRATION)
+                self.notify()
+                return
+            band = self.band
+
+        demand = self.room.demand
+        if demand is None:
+            self.mapped = None
+            self.notify()
+            return
+
+        cause = self.room.demand_cause
+        bypass = cause != CAUSE_REGULATION or self.stepper.index is None
+        self.mapped = self.stepper.update(
+            demand,
+            band,
+            now,
+            float(self.opt(CONF_HYSTERESIS)),
+            float(self.opt(CONF_MIN_MOVE_MIN)) * 60,
+            bypass=bypass,
+        )
+        cap = self.limiter.update(
+            now,
+            raw,
+            self.limit,
+            float(self.opt(CONF_LIMIT_MARGIN)),
+            float(self.opt(CONF_LIMIT_STEP_MIN)) * 60,
+            self.mapped,
+            band.closed,
+        )
+        applied = apply_cap(self.mapped, cap)
+        limiting = self.limiter.is_limiting(self.mapped)
+        move_cause = CAUSE_LIMIT if limiting and applied != self.applied else cause
+        self.applied = applied
+        if limiting != self._was_limiting:
+            self._was_limiting = limiting
+            raw_text = f"{raw:.1f} °C" if raw is not None else "unknown"
+            self._log(
+                f"limiting started: onboard {raw_text}, limit {self.limit:.1f} °C, valve capped at {self.applied} %"
+                if limiting
+                else f"limiting released: onboard {raw_text}"
+            )
+        if self.applied >= band.full:
+            self.exercise.at_top(now)
+
+        ok, reason = gate(
+            GateInputs(
+                learning_on=self.learning_on,
+                thermostat_heating=heating,
+                room=room,
+                target=target,
+                raw=self.reading.raw,
+                external_sensor=self.reading.external,
+                limiting=limiting,
+                heat_source_on=self._heat_source_on(),
+                calibrating=False,
+                recalibrating=False,
+                calibrated=self.learner.calibrated,
+            )
+        )
+        self.gate_reason = reason
+        if observe:
+            sample = Sample(now, self.applied, band.closed, raw, self.reading.offset, room, target, ok, reason)
+            for event in self.learner.observe(sample):
+                if event.kind == EVENT_CHANGED:
+                    self._crack_changed(event.data)
+                elif event.kind == EVENT_BOUND:
+                    self._log(
+                        f"learning bound reached: wanted crack point {event.data['wanted']}; "
+                        "searching for the crack point again"
+                    )
+            if self.learner.crack != band.crack:
+                self.evaluate(observe=False)
+                return
+            self._save()
+        self._write(self.applied, now, move_cause)
+        self.notify()
+
+    def _finish_calibration(self, outcome) -> None:
+        assert self.calibration is not None
+        searched = self.calibration.search
+        auto_search = searched and self.calibration_auto
+        self.calibration = None
+        now = self._now()
+        if outcome.result == RESULT_FOUND and outcome.crack is not None:
+            self.calibration_note = f"found crack point {outcome.crack}"
+            event = self.learner.recentre(outcome.crack, now, CAUSE_CALIBRATION)
+            if event is not None:
+                self._crack_changed(event.data)
+            self.auto_retry_at = None
+            self._update_issue(ISSUE_NO_FLOW, False)
+        elif outcome.result == RESULT_NO_FLOW and not searched:
+            self.calibration_note = "no flow near the crack point; searching the whole range next"
+            self.learner.calibrated = False
+            self.auto_retry_at = None
+        elif outcome.result == RESULT_NO_FLOW:
+            self.calibration_note = "no flow found"
+            self.auto_retry_at = now + AUTO_RETRY_NO_FLOW_S
+            self._update_issue(ISSUE_NO_FLOW, True)
+        else:
+            self.calibration_note = outcome.reason or outcome.result
+            if outcome.result == RESULT_ABORTED:
+                self.auto_retry_at = now + AUTO_RETRY_ABORTED_S
+            elif outcome.result == RESULT_CANCELLED:
+                self.auto_retry_at = now + AUTO_RETRY_NO_FLOW_S
+        self._log(f"calibration finished: {self.calibration_note}")
+        self.learner.restart_hold()
+        if auto_search:
+            self.room.search_ended(self)
+        self._save()
+
+    def _crack_changed(self, data: dict[str, Any]) -> None:
+        self.hass.bus.async_fire(EVENT_CRACK_CHANGED, {"room": self.room.entry.entry_id, "trv": self.trv, **data})
+        self._log(f"crack point {data['from']} → {data['to']} ({data['cause']})")
+        self._save()
+
+    def _log(self, message: str) -> None:
+        self.room.log(message, source=self.name, entity_id=self.trv)
+
+    # ------------------------------------------------------------------ exercise
+
+    @callback
+    def exercise_tick(self, local, outdoor: float | None) -> str | None:
+        """Called every minute by the room; returns the kind of exercise started, if any."""
+        now = self._now()
+        busy = self.busy or not self.trv_available or not self.room.exercise_slot_free(self)
+        kind = self.exercise.due(local, now, outdoor, self._exercise_settings(), busy)
+        if kind is None:
+            self.exercise_note = self._exercise_note()
+            return None
+        self.room.exercise_started(self)
+        self._spawn(self._run_exercise(kind))
+        return kind
+
+    def _exercise_note(self) -> str | None:
+        if self.exercise.skipped_month:
+            return f"full stroke skipped in {self.exercise.skipped_month}: not below the outdoor threshold"
+        if self.exercise.postponed:
+            return f"{self.exercise.postponed} postponed: TRV busy or unavailable"
+        return None
+
+    async def _run_exercise(self, kind: str) -> None:
+        self.exercising = kind
+        self.learner.restart_hold()
+        self.notify()
+        delay = float(self.opt(CONF_RECAL_DELAY_S))
+        before = self.applied if self.applied is not None else self.band.closed
+        try:
+            if kind == STROKE:
+                await self._send_pair(100, CAUSE_EXERCISE)
+                await asyncio.sleep(delay)
+                await self._send_pair(0, CAUSE_EXERCISE)
+                self._log("monthly full stroke (100 % → 0 %)")
+                self.room.preheat_invalidate()
+            else:
+                top = self.band.full
+                if self.limiter.cap is not None:
+                    top = min(top, self.limiter.cap)
+                await self._send_pair(top, CAUSE_EXERCISE)
+                await asyncio.sleep(delay)
+                self._log(f"daily move to the top of the band ({top} %) and back to {before} %")
+            await self._send_pair(before, CAUSE_EXERCISE)
+            self.exercise.done(kind, self._now())
+        finally:
+            self.exercising = None
+            self.write_gate.reset()
+            self.learner.restart_hold()
+            self.room.exercise_ended(self)
+            self._save()
+            self.evaluate(observe=False)
+
+    # ------------------------------------------------------------------ TRV setpoint mirror and knob
+
+    @callback
+    def mirror_target(self, target: float | None) -> None:
+        """Keep the TRV in heat mode with its setpoint equal to the room target."""
+        st = self.hass.states.get(self.trv)
+        if not available(st) or target is None:
+            return
+        assert st is not None
+        now = self._now()
+        retry = float(self.opt(CONF_RETRY_MIN)) * 60
+        step = float(st.attributes.get("target_temp_step") or 0.5)
+        lo = st.attributes.get("min_temp")
+        hi = st.attributes.get("max_temp")
+        value = round(round(target / step) * step, 2)
+        if lo is not None:
+            value = max(float(lo), value)
+        if hi is not None:
+            value = min(float(hi), value)
+        reported = _float(st, "temperature")
+        if st.state != "heat":
+            if self._mode_sent_at is None or now - self._mode_sent_at >= retry:
+                self._mode_sent_at = now
+                self._spawn(self._call("climate", "set_hvac_mode", {"entity_id": self.trv, "hvac_mode": "heat"}))
+        if reported is not None and abs(reported - value) < 0.01:
+            self._sent_setpoint = value
+            return
+        if self._sent_setpoint == value and self._setpoint_sent_at is not None and now - self._setpoint_sent_at < retry:
+            return
+        self._sent_setpoint = value
+        self._setpoint_sent_at = now
+        self._spawn(self._call("climate", "set_temperature", {"entity_id": self.trv, "temperature": value}))
+
+    def _check_trv_setpoint(self, new_state: State | None) -> None:
+        if new_state is None or not available(new_state):
+            return
+        reported = _float(new_state, "temperature")
+        if reported is None or self._sent_setpoint is None or abs(reported - self._sent_setpoint) < 0.01:
+            if self._knob_cancel:
+                self._knob_cancel()
+                self._knob_cancel = None
+            return
+        if self._knob_cancel:
+            self._knob_cancel()
+
+        @callback
+        def settled(_now: Any) -> None:
+            self._knob_cancel = None
+            st = self.hass.states.get(self.trv)
+            value = _float(st, "temperature")
+            if value is None or self._sent_setpoint is None or abs(value - self._sent_setpoint) < 0.01:
+                return
+            self._sent_setpoint = value
+            self._setpoint_sent_at = self._now()
+            self.room.on_knob(self, value)
+
+        self._knob_cancel = async_call_later(self.hass, KNOB_DEBOUNCE_S, settled)
+
+    # ------------------------------------------------------------------ writing the TRV
+
+    def _spawn(self, coro) -> None:
+        task = self.hass.async_create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _call(self, domain: str, service: str, data: dict[str, Any]) -> None:
+        try:
+            await self.hass.services.async_call(domain, service, data, blocking=True)
+        except Exception:  # noqa: BLE001 - a TRV write failing must not stop the room
+            _LOGGER.debug("%s.%s failed for %s", domain, service, self.trv, exc_info=True)
+
+    def _write(self, opening: int | None, now: float, cause: str) -> None:
+        if opening is None or self._writing:
+            return
+        op_state = self.hass.states.get(self.opening_entity)
+        if not available(op_state):
+            return
+        reported_open = _float(op_state)
+        reported_close = _float(self.hass.states.get(self.closing_entity)) if self.closing_entity else None
+        if not self.write_gate.should_write(opening, reported_open, reported_close, now):
+            return
+        self.write_gate.mark_written(opening, now)
+        self._spawn(self._send_pair(opening, cause))
+
+    def _count(self, opening: int, cause: str) -> None:
+        if opening != self._last_sent:
+            self._last_sent = opening
+            self.moves.record(dt_util.now().date().isoformat(), cause)
+
+    async def _send_pair(self, opening: int, cause: str = CAUSE_REGULATION) -> None:
+        self._count(opening, cause)
+        open_value, close_value = valve_pair(opening)
+        await self._call("number", "set_value", {"entity_id": self.opening_entity, "value": open_value})
+        if self.closing_entity:
+            await self._call("number", "set_value", {"entity_id": self.closing_entity, "value": close_value})
+
+    async def _recalibrate(self) -> None:
+        self.recalibrating = True
+        self.notify()
+        try:
+            await self._send_pair(100, MOVE_CALIBRATION)
+            await asyncio.sleep(float(self.opt(CONF_RECAL_DELAY_S)))
+            await self._send_pair(0, MOVE_CALIBRATION)
+            self._log("valve recalibrated (100 % → 0 %)")
+        finally:
+            self.recalibrating = False
+            self.write_gate.reset()
+            self.stepper.last_move_at = None
+            self.learner.reset_evidence()
+            self.learner.restart_hold()
+            self._save()
+            self.evaluate(observe=False)
+
+    # ------------------------------------------------------------------ status & storage
+
+    @property
+    def status(self) -> str:
+        if self.calibration is not None and self.calibration.active:
+            return STATUS_CALIBRATING
+        if not self.learning_on:
+            return STATUS_IDLE
+        if self.recalibrating or self.exercising or self.reading.external:
+            return STATUS_GATED
+        if self.gate_reason == LIMITING:
+            return STATUS_LIMITING
+        if self.gate_reason is not None:
+            return STATUS_GATED
+        if self.learner.bound_reached:
+            return STATUS_BOUND
+        return STATUS_OBSERVING
+
+    @property
+    def searching(self) -> bool:
+        return self.calibration is not None and self.calibration.active and self.calibration.search
+
+    def status_attributes(self) -> dict[str, Any]:
+        def ts(value: float | None) -> str | None:
+            return dt_util.utc_from_timestamp(value).isoformat() if value else None
+
+        last_hold = dict(self.learner.last_hold) if self.learner.last_hold else None
+        if last_hold:
+            last_hold["at"] = ts(last_hold.get("at"))
+        return {
+            "reason": "exercise running" if self.exercising else ("recalibrating" if self.recalibrating else self.gate_reason),
+            "leak_evidence": self.learner.leak_count,
+            "no_flow_evidence": self.learner.dead_count,
+            "last_hold": last_hold,
+            "last_change": ts(self.learner.last_change_at),
+            "history": [{**h, "at": ts(h.get("at"))} for h in self.learner.history],
+            "calibrated": self.learner.calibrated,
+            "learning_centre": self.learner.expected,
+            "learning_bounds": list(self.learner.bounds),
+            "resting_difference": self.learner.resting_value,
+            "resting_samples": len(self.learner.resting.samples),
+            "calibration": self.calibration_note,
+            "calibration_kind": (
+                None
+                if self.calibration is None
+                else ("search" if self.calibration.search else "check") + (" (automatic)" if self.calibration_auto else "")
+            ),
+            "next_automatic_calibration": ts(self.auto_retry_at) if not self.learner.calibrated else None,
+            "calibration_opening": self.calibration.opening if self.calibration else None,
+            "mapped_opening": self.mapped,
+            "cap": self.limiter.cap,
+            "valve_moves": self.moves.summary(dt_util.now().date().isoformat()),
+            "last_full_stroke": ts(self.exercise.last_stroke_at),
+            "last_daily_move": ts(self.exercise.last_daily_at),
+            "exercise": self.exercise_note,
+        }
+
+    def log_line(self) -> dict[str, Any]:
+        return {
+            "trv": self.name,
+            "crack": self.learner.crack,
+            "mapped": self.mapped,
+            "applied": self.applied,
+            "onboard": None if self.reading.raw is None else round(self.reading.raw, 1),
+            "cap": self.limiter.cap,
+            "status": self.status,
+        }
+
+    def diagnostics(self) -> dict[str, Any]:
+        return {"trv": self.trv, "key": self.key, **self._as_dict(), "status": self.status}
+
+    def _as_dict(self) -> dict[str, Any]:
+        return {
+            "learner": self.learner.to_dict(),
+            "limiter": self.limiter.to_dict(),
+            "stepper": self.stepper.to_dict(),
+            "moves": self.moves.to_dict(),
+            "exercise": self.exercise.to_dict(),
+            "learning_on": self.learning_on,
+            "auto_retry_at": self.auto_retry_at,
+            "sent_setpoint": self._sent_setpoint,
+        }
+
+    def _save(self) -> None:
+        self._store.async_delay_save(self._as_dict, 10)
+
+    def _update_issue(self, issue: str, active: bool, placeholders: dict[str, str] | None = None) -> None:
+        issue_id = f"{issue}_{self.key}"
+        if active:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=issue,
+                translation_placeholders={"name": self.name, **(placeholders or {})},
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)

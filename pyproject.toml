@@ -1,0 +1,14 @@
+[project]
+name = "trv-crack-point"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+ha = ["pytest-homeassistant-custom-component"]
+sim = ["matplotlib"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+# tests/core run anywhere with plain pytest; tests/ha need pytest-homeassistant-custom-component (Linux CI)

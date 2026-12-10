@@ -1,0 +1,338 @@
+"""Room runtime (specs: room-regulation, valve-exercise)."""
+
+from datetime import datetime, timedelta
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_capture_events, async_mock_service
+
+from custom_components.trv_crack_point.const import DOMAIN
+
+from .helpers import (
+    A,
+    B,
+    C,
+    CLIMATE,
+    fix_demand,
+    follow_climate,
+    follow_writes,
+    openings,
+    set_onboard,
+    set_outdoor,
+    set_room,
+    setup_room,
+    tick,
+    trv_of,
+)
+
+
+def local(hass, *args) -> datetime:
+    return datetime(*args, tzinfo=dt_util.get_time_zone(hass.config.time_zone))
+
+
+# ---------------------------------------------------------------- thermostat
+
+
+async def test_presets_and_manual_target(hass: HomeAssistant):
+    """Scenarios: Scheduler selects eco; Manual target."""
+    entry = await setup_room(hass)
+    await hass.services.async_call("climate", "set_preset_mode", {"entity_id": CLIMATE, "preset_mode": "eco"}, blocking=True)
+    state = hass.states.get(CLIMATE)
+    assert state.attributes["preset_mode"] == "eco" and state.attributes["temperature"] == 20.0
+    await hass.services.async_call("climate", "set_preset_mode", {"entity_id": CLIMATE, "preset_mode": "comfort"}, blocking=True)
+    await hass.services.async_call("climate", "set_temperature", {"entity_id": CLIMATE, "temperature": 22}, blocking=True)
+    state = hass.states.get(CLIMATE)
+    assert state.attributes["preset_mode"] == "none" and state.attributes["temperature"] == 22.0
+    assert entry.runtime_data.target == 22.0
+
+
+async def test_restart_restores_mode_preset_target(hass: HomeAssistant):
+    """Scenario: Restart."""
+    entry = await setup_room(hass)
+    entry.runtime_data.set_preset("away")
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get(CLIMATE)
+    assert state.state == "heat" and state.attributes["preset_mode"] == "away" and state.attributes["temperature"] == 18.0
+    entry.runtime_data.set_hvac_mode("off")
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(CLIMATE).state == "off"
+
+
+async def test_changing_preset_temperature_applies(hass: HomeAssistant):
+    """Scenario: Changing the eco temperature."""
+    entry = await setup_room(hass)
+    room = entry.runtime_data
+    room.set_preset("eco")
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "eco_temperature": 19.5})
+    await hass.async_block_till_done()
+    assert entry.runtime_data is room and room.target == 19.5
+
+
+# ---------------------------------------------------------------- demand
+
+
+async def test_demand_shared_by_trvs(hass: HomeAssistant):
+    """Scenario: Two TRVs with different crack points."""
+    entry = await setup_room(hass, (A, B), cracks={A: 20, B: 24})
+    calls = follow_writes(hass)
+    fix_demand(entry, 50)
+    await hass.async_block_till_done()
+    assert openings(calls, A)[-1] == 21 and openings(calls, B)[-1] == 25
+
+
+async def test_one_trv_limited(hass: HomeAssistant):
+    """Scenario: One TRV limited."""
+    entry = await setup_room(hass, (A, B))
+    follow_writes(hass)
+    fix_demand(entry, 80)
+    await hass.async_block_till_done()
+    set_onboard(hass, 35.5, trv=A)
+    await hass.async_block_till_done()
+    assert trv_of(entry, A).applied < 23 and trv_of(entry, B).applied == 23
+
+
+async def test_switched_off_goes_to_closed_position(hass: HomeAssistant):
+    """Scenario: Switched off."""
+    entry = await setup_room(hass, (A, B), cracks={A: 20, B: 24})
+    calls = follow_writes(hass)
+    fix_demand(entry, 80)
+    await hass.services.async_call("climate", "set_hvac_mode", {"entity_id": CLIMATE, "hvac_mode": "off"}, blocking=True)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.demand == 0
+    assert openings(calls, A)[-1] == 19 and openings(calls, B)[-1] == 23
+    assert hass.states.get(CLIMATE).attributes["hvac_action"] == "off"
+
+
+async def test_frost_protection(hass: HomeAssistant, freezer):
+    """Scenario: Cold snap while off."""
+    entry = await setup_room(hass)
+    room = entry.runtime_data
+    follow_writes(hass)
+    room.set_hvac_mode("off")
+    set_room(hass, 6.8)
+    await tick(hass, freezer, 5)
+    assert room.demand == 30.0 and room.frost_active
+    assert hass.states.get(CLIMATE).attributes["hvac_action"] == "heating"
+    set_room(hass, 7.5)
+    await tick(hass, freezer, 5)
+    assert room.demand == 30.0
+    set_room(hass, 8.0)
+    await tick(hass, freezer, 5)
+    assert room.demand == 0.0 and not room.frost_active
+
+
+async def test_room_sensor_unavailable(hass: HomeAssistant, freezer):
+    """Scenarios: Sensor battery empty; Sensor back."""
+    entry = await setup_room(hass)
+    room = entry.runtime_data
+    follow_writes(hass)
+    fix_demand(entry, 60)
+    set_room(hass, "unavailable")
+    await tick(hass, freezer, 25)
+    assert room.demand == 60
+    await tick(hass, freezer, 7)
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, f"room_sensor_{entry.entry_id}")
+    assert room.demand == 30.0 and room.fallback and issue is not None
+    assert trv_of(entry).gate_reason is not None  # learning paused
+    set_room(hass, 20.8)
+    await tick(hass, freezer, 5)
+    assert not room.fallback
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"room_sensor_{entry.entry_id}") is None
+
+
+async def test_outdoor_sensor_unavailable(hass: HomeAssistant, freezer):
+    """Scenarios: Outdoor sensor offline; Colder outside."""
+    entry = await setup_room(hass, outdoor=5.0)
+    room = entry.runtime_data
+    follow_writes(hass)
+    await tick(hass, freezer, 5)
+    assert room.regulator.parts()["outdoor"] == 16.0
+    set_outdoor(hass, "unavailable")
+    await tick(hass, freezer, 5)
+    assert room.regulator.parts()["outdoor"] == 0.0 and room.demand is not None
+
+
+async def test_trv_unavailable_in_room(hass: HomeAssistant):
+    """Scenario: One TRV drops off the Zigbee network."""
+    entry = await setup_room(hass, (A, B))
+    calls = follow_writes(hass)
+    hass.states.async_set(B.opening, "unavailable")
+    fix_demand(entry, 80)
+    await hass.async_block_till_done()
+    assert openings(calls, A) == [23] and openings(calls, B) == []
+    hass.states.async_set(B.opening, "20")
+    await hass.async_block_till_done()
+    assert openings(calls, B) == [23]
+
+
+async def test_few_writes(hass: HomeAssistant, freezer):
+    """Scenario: Room sensor updates every 30 seconds."""
+    entry = await setup_room(hass, room=20.6)
+    calls = follow_writes(hass)
+    room = entry.runtime_data
+    demands = set()
+    for i in range(120):
+        set_room(hass, 20.6 + (0.05 if i % 2 else -0.05))
+        await tick(hass, freezer, 0.5)
+        demands.add(room.demand)
+    # The demand only changes at regulation cycles (every 5 min) ...
+    assert len(demands) <= 13
+    # ... and each TRV only gets a write when its applied opening changes.
+    values = openings(calls)
+    assert all(a != b for a, b in zip(values, values[1:]))
+    assert len(values) <= 3
+
+
+async def test_room_thermostat_off_pauses_learning(hass: HomeAssistant):
+    """Scenario: Room thermostat off."""
+    entry = await setup_room(hass)
+    entry.runtime_data.set_hvac_mode("off")
+    await hass.async_block_till_done()
+    assert trv_of(entry).gate_reason == "thermostat not heating"
+
+
+# ---------------------------------------------------------------- setpoint mirror and knob
+
+
+async def test_preset_change_shown_on_trvs(hass: HomeAssistant):
+    """Scenario: Preset change shown on the TRVs."""
+    entry = await setup_room(hass, (A, B))
+    climate_calls = follow_climate(hass)
+    calls = follow_writes(hass)
+    entry.runtime_data.set_preset("eco")
+    await hass.async_block_till_done()
+    entry.runtime_data.set_preset("comfort")
+    await hass.async_block_till_done()
+    for trv in (A, B):
+        assert hass.states.get(trv.climate).attributes["temperature"] == 21.0
+    assert {c.data["entity_id"] for c in climate_calls} == {A.climate, B.climate}
+    assert all(c.data["entity_id"] not in (A.opening, B.opening) or c.data["value"] for c in calls)
+
+
+async def test_knob_turned(hass: HomeAssistant, freezer):
+    """Scenarios: Knob turned to 22 °C; Knob turned in steps; Next scheduled change."""
+    entry = await setup_room(hass, (A, B))
+    room = entry.runtime_data
+    follow_climate(hass)
+    events = async_capture_events(hass, "logbook_entry")
+    changes = []
+    room.add_listener(lambda: changes.append(room.target))
+    for value in (21.5, 22.0, 22.5, 23.0):  # four steps within 5 s
+        set_onboard(hass, 22.0, trv=A, setpoint=value)
+        await tick(hass, freezer, 1 / 60)
+    assert room.target == 21.0
+    await tick(hass, freezer, 11 / 60)
+    assert room.target == 23.0 and room.preset == "none"
+    assert hass.states.get(B.climate).attributes["temperature"] == 23.0
+    assert any("set on Living room left" in e.data["message"] for e in events)
+    assert len([t for t in dict.fromkeys(changes) if t == 23.0]) == 1
+
+    room.set_preset("eco")  # the next scheduled change
+    await hass.async_block_till_done()
+    assert room.target == 20.0
+    for trv in (A, B):
+        assert hass.states.get(trv.climate).attributes["temperature"] == 20.0
+
+
+async def test_own_setpoint_write_is_not_a_knob(hass: HomeAssistant, freezer):
+    entry = await setup_room(hass)
+    follow_climate(hass)
+    entry.runtime_data.set_preset("eco")
+    await tick(hass, freezer, 1)
+    assert entry.runtime_data.preset == "eco"
+
+
+# ---------------------------------------------------------------- search token
+
+
+async def test_one_search_per_room(hass: HomeAssistant, freezer):
+    """Scenario: New room with three TRVs."""
+    entry = await setup_room(hass, (A, B, C), calibrated=False)
+    async_mock_service(hass, "number", "set_value")
+    for trv in (A, B, C):
+        set_onboard(hass, 21.0, trv=trv)
+    await tick(hass, freezer, 2)
+    searching = [t for t in entry.runtime_data.trvs.values() if t.calibration is not None]
+    assert len(searching) == 1
+    # A search started with the button is not held back.
+    other = next(t for t in entry.runtime_data.trvs.values() if t.calibration is None)
+    other.press_calibrate()
+    assert other.calibration is not None
+    # When the first ends, the next automatic search starts.
+    searching[0].set_crack_manual(22)
+    await tick(hass, freezer, 1)
+    assert len([t for t in entry.runtime_data.trvs.values() if t.calibration is not None]) == 2
+
+
+# ---------------------------------------------------------------- valve exercise
+
+
+async def _at(hass, freezer, *args):
+    freezer.move_to(dt_util.as_utc(local(hass, *args)))
+
+
+async def test_first_of_month_stroke(hass: HomeAssistant, freezer):
+    """Scenario: First of the month."""
+    await _at(hass, freezer, 2027, 3, 1, 8, 50)
+    entry = await setup_room(hass, (A, B), outdoor=4.0)
+    entry.runtime_data.options["recalibration_delay_seconds"] = 0
+    calls = follow_writes(hass)
+    fix_demand(entry, 10)
+    await hass.async_block_till_done()
+    events = async_capture_events(hass, "logbook_entry")
+    await tick(hass, freezer, 10)  # 09:00
+    assert openings(calls, A)[-3:] == [100, 0, 21]
+    assert 100 not in openings(calls, B)
+    await tick(hass, freezer, 2)  # 09:02
+    assert openings(calls, B)[-3:] == [100, 0, 21]
+    strokes = [e for e in events if "full stroke" in e.data["message"]]
+    assert len(strokes) == 2
+    assert any("full stroke" in (line.get("message") or "") for line in entry.runtime_data.roomlog.lines)
+    assert trv_of(entry, A).status_attributes()["last_full_stroke"] is not None
+    # Learning after a stroke: the hold starts fresh.
+    hold = trv_of(entry, A).learner._hold
+    assert hold is None or hold.start >= entry.runtime_data._now() - 180
+
+
+async def test_mild_first_of_month(hass: HomeAssistant, freezer):
+    """Scenario: Mild 1st of the month."""
+    await _at(hass, freezer, 2027, 4, 1, 8, 58)
+    entry = await setup_room(hass, outdoor=12.0)
+    calls = follow_writes(hass)
+    await tick(hass, freezer, 5)
+    assert 100 not in openings(calls)
+    assert "skipped" in trv_of(entry).status_attributes()["exercise"]
+
+
+async def test_cold_day_daily_move(hass: HomeAssistant, freezer):
+    """Scenario: Cold day."""
+    await _at(hass, freezer, 2027, 3, 5, 8, 58)
+    entry = await setup_room(hass, outdoor=4.0)
+    entry.runtime_data.options["recalibration_delay_seconds"] = 0
+    calls = follow_writes(hass)
+    fix_demand(entry, 10)
+    await hass.async_block_till_done()
+    await tick(hass, freezer, 3)
+    assert openings(calls)[-2:] == [23, 21]
+    n = len(calls)
+    await tick(hass, freezer, 60)
+    assert 23 not in openings(calls[n:])
+
+
+async def test_trv_offline_on_first(hass: HomeAssistant, freezer):
+    """Scenario: TRV offline on the 1st."""
+    await _at(hass, freezer, 2027, 3, 1, 8, 58)
+    entry = await setup_room(hass, outdoor=4.0)
+    entry.runtime_data.options["recalibration_delay_seconds"] = 0
+    calls = follow_writes(hass)
+    hass.states.async_set(A.opening, "unavailable")
+    await tick(hass, freezer, 5)
+    assert 100 not in openings(calls)
+    await _at(hass, freezer, 2027, 3, 2, 11, 59)
+    await tick(hass, freezer, 1)
+    hass.states.async_set(A.opening, "21")
+    await tick(hass, freezer, 1)
+    assert 100 in openings(calls)

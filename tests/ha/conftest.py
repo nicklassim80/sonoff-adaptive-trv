@@ -1,0 +1,29 @@
+"""Home Assistant tests (need pytest-homeassistant-custom-component).
+
+On Linux (CI, HA's supported platform) nothing special happens. On Windows, asyncio's event
+loop needs a loopback socket pair, which the harness's socket blocker refuses; there the
+harness's socket blocker is turned into a no-op. Tests still never reach the network: the
+integration has no network code.
+"""
+
+import logging
+import sys
+
+import pytest
+
+pytest_plugins = "pytest_homeassistant_custom_component"
+
+
+if sys.platform == "win32":
+    import pytest_socket
+
+    pytest_socket.disable_socket = lambda *args, **kwargs: None
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    yield
+
+
+# Frozen time makes asyncio's slow-callback warning fire on every tick; it is noise here.
+logging.getLogger("asyncio").setLevel(logging.ERROR)

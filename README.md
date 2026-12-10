@@ -1,0 +1,209 @@
+# TRV Crack Point
+
+A Home Assistant custom integration that turns a room with a room temperature sensor and one or
+more Sonoff TRVZB valves (Zigbee2MQTT) into a thermostat. No other thermostat integration is needed.
+
+A TRVZB only regulates inside a window of about 3 percentage points. The **crack point** is the
+valve opening where water starts to flow, for example 21 %. It differs per radiator and drifts by
+about ±1 % over time. For each room, this integration:
+
+- **regulates the room** with its own thermostat entity: a slow PI loop on the room sensor, plus an
+  outdoor term when you give it an outdoor sensor. The result is one demand (0–100 %).
+- **maps that demand onto each TRV's narrow band** around its own crack point:
+  - 0 % → crack − 1 (closed)
+  - 1–33 % → crack
+  - 34–66 % → crack + 1
+  - 67–100 % → crack + 2
+- **finds each crack point by itself.** The first time the room is below target while heating, a
+  TRV closes to 10 % for 2 h so the cover cools, then opens 1 % every 30 min until its own sensor
+  rises 1 K. One TRV of a room searches at a time. This takes a few hours, once per TRV.
+- **learns the crack point slowly** from the TRV's own sensor under the radiator cover: ±1 % at a
+  time, after 3 observations in a row, at most once per 24 h.
+- **limits each TRV's onboard temperature** (default 35 °C) to keep return temperatures low.
+- **moves the valves as little as possible**, to save battery.
+- **preheats** so scheduled temperatures are reached on time, learning how fast the room heats.
+
+## Install
+
+**HACS (custom repository):** in HACS → ⋮ → Custom repositories, add this repository's Git URL
+with type *Integration*, install **TRV Crack Point**, and restart Home Assistant.
+
+**Manual:** copy `custom_components/trv_crack_point/` to `/config/custom_components/` on the Home
+Assistant server (over Samba or SSH), then restart Home Assistant.
+
+## Before you start (per TRV, in Zigbee2MQTT)
+
+1. Enable the TRV's `valve_opening_degree` and `valve_closing_degree` entities. They are sometimes
+   disabled by default.
+2. Set `temperature_sensor_select` to **internal** and `local_temperature_calibration` to **0**.
+   The integration needs the TRV's own sensor reading.
+
+## Set up a room
+
+Settings → Devices & services → Add integration → **TRV Crack Point**.
+
+Once, choose **Global settings** and pick the outdoor temperature sensor (optional). All rooms
+share it, and valve exercise always uses it. Change it later with that entry's **Configure**;
+the rooms reload with the new sensor.
+
+For each room, add the integration again and choose **Add a room**:
+
+1. Enter the room name, pick the room temperature sensor and the room's TRVs, and choose whether
+   the room uses the outdoor sensor (for regulation and preheating; on by default).
+2. For each TRV, enter the maximum onboard temperature (default 35 °C) and, if you know it, the
+   crack point. Leave the crack point empty to have it found automatically.
+
+If a TRV's valve entities can't be found, you're asked to pick them. If one is disabled, or the TRV
+already belongs to another room, the form says so.
+
+The room gets a thermostat named after it (for example `climate.living_room`). It starts in heat
+mode with preset comfort.
+
+## Settings
+
+Open the room's **Configure** menu:
+
+- **Basic settings:** room sensor; whether the room uses the outdoor sensor; the comfort, eco and away temperatures (defaults
+  21, 20 and 18 °C); schedulers and the presets used while a schedule helper is on or off;
+  preheating on or off; each TRV's maximum onboard temperature. Changed preset temperatures apply
+  right away.
+- **Expert settings:** everything else, in collapsed sections: valve band, crack point learning,
+  regulation, preheating, valve exercise and writes. Every field has a default and a description.
+  Tick **Reset all expert settings to defaults** to go back (crack points and learned data are
+  kept), or **Reset preheat learning** to forget the room's learned heating cycles.
+- **Add TRV / Remove TRV.** Removing a TRV removes its entities and learned state; the other
+  TRVs and the room's preheat learning are kept.
+
+## Using the thermostat
+
+- **Presets:** comfort, eco and away set the target to their temperature. Setting a temperature
+  directly switches to preset none.
+- **Off:** every TRV goes to its closed position (crack point − 1, not 0, to save motor travel).
+  **Frost protection** still heats in off mode when the room falls below 7 °C, at the fallback
+  demand, until it is 1 K above.
+- **The TRVs show the room target.** Each TRV is kept in heat mode with its setpoint equal to the
+  room target. The valve position comes only from the opening and closing degrees, so the setpoint
+  doesn't move the valve.
+- **Turning a TRV's knob sets the room target.** Once the setpoint has been still for 10 seconds,
+  it becomes the room's target (preset none), shows on the other TRVs, and stops a running
+  preheat. The next scheduled change takes over again.
+- **Room sensor gone:** the last demand is kept for 30 minutes, then the room heats at the
+  fallback demand (30 %) and raises a repair issue until the sensor is back. Learning pauses.
+
+## Schedulers and preheating
+
+- **HACS Scheduler:** create schedules that set the room thermostat's preset or temperature.
+  Schedules acting on the room are selected automatically in basic settings. The schedule itself
+  changes the thermostat.
+- **Schedule helper** (`schedule.*`): pick it in basic settings. The room uses the on preset
+  (default comfort) while it is on, and the off preset (default eco) while it is off.
+
+With **preheating** on, the room starts heating early for a scheduled change that raises the
+target. It predicts how long it needs:
+
+dead time + (next target − 0.2 K − room − 0.2 K) ÷ heating slope + 5 min, between 10 min and 6 h.
+
+At that time it runs the schedule's own action (so its conditions still apply), or switches a
+schedule helper's on preset, and heats at 100 %. 0.2 K below the target, regulation takes over.
+
+It learns the dead time and heating slope only from heating at 100 % demand, when every TRV is at
+the top of its band, so the heat output is comparable. With an outdoor sensor and enough cycles
+(6 over at least 5 K of spread), the slope is fitted against room minus outdoor temperature, so cold
+mornings start earlier. Until then it uses the mean of the learned cycles, or 1.0 °C/h.
+
+The room device shows the next preheat start, the learned heating slope, dead time and number of
+cycles. The **Preheating** switch turns it off.
+
+## Calm valve movement
+
+The goal is a valve that sits still at the lowest opening that holds the room:
+
+- Within ±0.2 K of target the demand is held.
+- A TRV moves one step at a time, only when the demand is clearly past a step boundary (10 %), and
+  at most once every 30 minutes (expert setting).
+- Mode, preset and target changes, preheat, the limit, calibration and exercise move a valve right away.
+
+Each TRV's learning status shows its valve moves today and yesterday, by cause.
+
+## Valve exercise
+
+Against sticking, only when it is below 10 °C outside (expert settings):
+
+- **On the 1st of the month at 09:00**, each TRV opens to 100 %, closes to 0 % and returns, one TRV
+  every 2 minutes. On a mild 1st, or without an outdoor reading, that month is skipped.
+- **Daily at 09:00**, each TRV moves to the top of its band for 10 seconds and back. It is skipped
+  if the TRV was at the top in the last 24 hours. The monthly stroke counts as that day's move.
+
+A TRV that is busy or unavailable at 09:00 is exercised once it is free that day. A missed monthly
+stroke runs at the next 09:00 when it is cold enough.
+
+## Entities
+
+**Room device:** thermostat, demand (with the parts of the demand, fallback, preheat and searching
+TRV as attributes), preheating switch, next preheat start, heating slope, dead time and preheat
+cycles learned.
+
+**Per TRV** (a device named "<TRV> crack point"):
+
+| Entity | Purpose |
+|---|---|
+| Crack point (number) | Current crack point. Setting it counts as calibrated. |
+| Onboard temperature limit (number) | Maximum TRV onboard temperature. |
+| Onboard temperature (sensor) | TRV reading with the calibration offset removed. |
+| Applied opening (sensor) | The opening actually sent to the TRV. |
+| Learning status (sensor) | Idle, observing, limiting, calibrating, paused or bound reached. Attributes: reason, evidence, last hold, history, calibration, valve moves, last full stroke and daily move. |
+| Learning (switch) | Turns crack point learning on or off. |
+| Calibrate crack point (button) | Starts a check around the crack point; press again to cancel. |
+| Recalibrate valve (button) | Drives the valve 100 % → 0 % and back. |
+
+### Where to see what it did
+
+- **Home Assistant's logbook:** mode, preset and target changes, preheat start and end,
+  fallback, crack point changes, limiting, calibration and exercise.
+- **The room's 4-hour log:** one line per regulation cycle (room, outdoor, target, preset, demand
+  and its parts, preheat, and per TRV its crack point, openings, onboard temperature, cap and
+  status) plus the same events. It survives a restart. Download it with the room's **Download
+  diagnostics**, together with the room settings and each TRV's learning state.
+
+### TRV that reads colder or warmer than the room
+
+The TRV's onboard sensor often reads differently from the room sensor even when no water flows,
+for example a few degrees colder by a cold wall. The integration measures this **resting
+difference** for each TRV. If automatic measuring doesn't suit a TRV, set **Resting difference
+override** in the expert settings' learning section.
+
+## Migrating from the Versatile Thermostat version
+
+The earlier version sat between Versatile Thermostat and one TRV. Its entries no longer regulate;
+each shows a repair issue with its crack point. For each:
+
+1. Note the crack point from the repair issue, then delete the entry.
+2. In Versatile Thermostat, set the TRV's opening entity back to the Zigbee2MQTT
+   `valve_opening_degree` entity (or delete that VTherm).
+3. Add a room with the TRVs, entering their crack points.
+
+## Rollback
+
+Delete the room. The TRVZBs keep their last opening and closing degrees, so reset them (for
+example 100 / 0) in Zigbee2MQTT.
+
+## Development
+
+```powershell
+python -m venv .venv; .venv\Scripts\pip install pytest matplotlib
+.venv\Scripts\python -m pytest tests/core      # pure logic, any OS
+.venv\Scripts\python sim\run.py                 # crack point learning simulation, plots in sim/out
+.venv\Scripts\python sim\room_sim.py            # room regulation and preheat simulation
+```
+
+The Home Assistant tests (`tests/ha`) need `pytest-homeassistant-custom-component`. On Windows
+with Python 3.12 that installs Home Assistant 2025.1. `tests/ha/conftest.py` works around
+asyncio's loopback sockets on Windows.
+
+```powershell
+python -m venv .venv-ha; .venv-ha\Scripts\pip install pytest-homeassistant-custom-component
+.venv-ha\Scripts\python -m pytest tests/ha
+```
+
+The plan for this integration is kept with [OpenSpec](https://github.com/Fission-AI/OpenSpec)
+under `openspec/`.

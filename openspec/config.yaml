@@ -1,0 +1,7 @@
+schema: spec-driven
+
+context: |
+  Home Assistant custom integration developed here, deployed to a separate HA server (HACS custom repo or Samba copy).
+  Devices: Sonoff TRVZB via Zigbee2MQTT. The integration is a standalone room thermostat: one entry per room (room sensor, optional outdoor sensor, one or more TRVs); Versatile Thermostat is no longer used.
+  TRV motors are battery powered: avoid unnecessary valve writes.
+  Terminology: "crack point" = valve opening % where water first flows; "control band" = working range around it.

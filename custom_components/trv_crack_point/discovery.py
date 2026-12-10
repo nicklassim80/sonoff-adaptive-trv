@@ -1,0 +1,62 @@
+"""Find a Zigbee2MQTT TRVZB's sibling entities (valve degrees, calibration, sensor select)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+
+# Matched against entity_id and unique_id (Z2M: "<ieee>_<property>_zigbee2mqtt").
+OPENING_KEYS = ("valve_opening_degree", "opening_degree")
+CLOSING_KEYS = ("valve_closing_degree", "closing_degree")
+CALIBRATION_KEYS = ("local_temperature_calibration",)
+SENSOR_SELECT_KEYS = ("temperature_sensor_select",)
+
+
+@dataclass
+class Discovery:
+    opening: str | None = None
+    closing: str | None = None
+    calibration: str | None = None
+    sensor_select: str | None = None
+    disabled: list[str] = field(default_factory=list)
+
+    def entities(self) -> dict[str, str | None]:
+        """Stored per TRV; disabled optional entities are left out."""
+        from .const import CONF_CALIBRATION, CONF_CLOSING, CONF_OPENING, CONF_SENSOR_SELECT
+
+        return {
+            CONF_OPENING: self.opening,
+            CONF_CLOSING: self.closing,
+            CONF_CALIBRATION: self.calibration if self.calibration not in self.disabled else None,
+            CONF_SENSOR_SELECT: self.sensor_select if self.sensor_select not in self.disabled else None,
+        }
+
+
+def _matches(entry: er.RegistryEntry, keys: tuple[str, ...], exclude: tuple[str, ...] = ()) -> bool:
+    haystack = f"{entry.entity_id} {entry.unique_id}".lower()
+    if any(x in haystack for x in exclude):
+        return False
+    return any(k in haystack for k in keys)
+
+
+def discover(hass: HomeAssistant, trv_entity_id: str) -> Discovery:
+    registry = er.async_get(hass)
+    result = Discovery()
+    trv = registry.async_get(trv_entity_id)
+    if trv is None or trv.device_id is None:
+        return result
+    for entry in er.async_entries_for_device(registry, trv.device_id, include_disabled_entities=True):
+        if entry.domain == "number" and _matches(entry, OPENING_KEYS, exclude=("closing",)):
+            result.opening = entry.entity_id
+        elif entry.domain == "number" and _matches(entry, CLOSING_KEYS):
+            result.closing = entry.entity_id
+        elif entry.domain == "number" and _matches(entry, CALIBRATION_KEYS):
+            result.calibration = entry.entity_id
+        elif entry.domain == "select" and _matches(entry, SENSOR_SELECT_KEYS):
+            result.sensor_select = entry.entity_id
+        else:
+            continue
+        if entry.disabled_by is not None:
+            result.disabled.append(entry.entity_id)
+    return result

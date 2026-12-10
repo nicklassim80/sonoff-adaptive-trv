@@ -1,0 +1,181 @@
+"""Constants for TRV Crack Point (standalone room thermostat for Sonoff TRVZB valves)."""
+
+from __future__ import annotations
+
+from typing import Final
+
+DOMAIN: Final = "trv_crack_point"
+PLATFORMS: Final = ["climate", "number", "sensor", "switch", "button"]
+CONFIG_VERSION: Final = 2
+
+# ---------------------------------------------------------------- room entry data
+CONF_NAME: Final = "name"
+
+# ---------------------------------------------------------------- basic settings (options)
+CONF_ROOM_SENSOR: Final = "room_sensor"
+CONF_OUTDOOR_SENSOR: Final = "outdoor_sensor"  # global settings entry
+CONF_USE_OUTDOOR: Final = "use_outdoor"  # per room: regulate and preheat with the outdoor sensor
+CONF_KIND: Final = "kind"
+KIND_GLOBAL: Final = "global"  # the one global settings entry (data[CONF_KIND])
+CONF_TRVS: Final = "trvs"
+CONF_COMFORT: Final = "comfort_temperature"
+CONF_ECO: Final = "eco_temperature"
+CONF_AWAY: Final = "away_temperature"
+CONF_SCHEDULERS: Final = "schedulers"
+CONF_HELPER_ON_PRESET: Final = "helper_on_preset"
+CONF_HELPER_OFF_PRESET: Final = "helper_off_preset"
+CONF_PREHEAT_ON: Final = "preheat_enabled"
+
+# Per TRV (inside options[CONF_TRVS])
+CONF_TRV: Final = "trv_climate"
+CONF_LIMIT: Final = "onboard_limit"
+CONF_CRACK: Final = "crack_point"
+CONF_OPENING: Final = "opening_entity"
+CONF_CLOSING: Final = "closing_entity"
+CONF_CALIBRATION: Final = "calibration_entity"
+CONF_SENSOR_SELECT: Final = "sensor_select_entity"
+
+# ---------------------------------------------------------------- expert settings (options)
+# Valve band
+CONF_CLOSED_OFFSET: Final = "closed_offset"
+CONF_OPEN_SPAN: Final = "open_span"
+CONF_HYSTERESIS: Final = "hysteresis"
+CONF_MIN_MOVE_MIN: Final = "min_move_minutes"
+# Learning
+CONF_HOLD_MIN: Final = "hold_minutes"
+CONF_SETTLE_MIN: Final = "settle_minutes"
+CONF_FLOW_K: Final = "flow_threshold"
+CONF_NO_FLOW_K: Final = "no_flow_threshold"
+CONF_LEAK_K: Final = "leak_margin"
+CONF_ROOM_TOL_K: Final = "room_tolerance"
+CONF_EVIDENCE: Final = "required_evidence"
+CONF_COOLDOWN_H: Final = "cooldown_hours"
+CONF_RANGE: Final = "learning_range"
+CONF_SEARCH_START: Final = "search_start"
+CONF_SEARCH_MAX: Final = "search_max"
+CONF_RESTING_OVERRIDE: Final = "resting_difference_override"
+CONF_HEAT_SOURCE: Final = "heat_source_entity"
+CONF_LIMIT_MARGIN: Final = "limit_margin"
+CONF_LIMIT_STEP_MIN: Final = "limit_step_minutes"
+# Regulation
+CONF_CYCLE_MIN: Final = "cycle_minutes"
+CONF_DEADBAND_K: Final = "deadband"
+CONF_KP: Final = "kp"
+CONF_KI: Final = "ki"
+CONF_KO: Final = "ko"
+CONF_FALLBACK_DEMAND: Final = "fallback_demand"
+CONF_FROST_C: Final = "frost_temperature"
+# Preheat
+CONF_DEFAULT_SLOPE: Final = "default_slope"
+CONF_DEFAULT_DEAD_MIN: Final = "default_dead_time"
+CONF_MARGIN_MIN: Final = "preheat_margin"
+CONF_MIN_ANT_MIN: Final = "min_anticipation"
+CONF_MAX_ANT_MIN: Final = "max_anticipation"
+CONF_RETENTION_D: Final = "retention_days"
+CONF_REPLAN_MIN: Final = "replan_delta"
+# Exercise
+CONF_EXERCISE_TIME: Final = "exercise_time"
+CONF_EXERCISE_OUTDOOR_C: Final = "exercise_outdoor_threshold"
+CONF_DAILY_EXERCISE: Final = "daily_exercise"
+# Writes
+CONF_RETRY_MIN: Final = "retry_minutes"
+CONF_RECAL_DELAY_S: Final = "recalibration_delay_seconds"
+
+DEFAULT_LIMIT: Final = 35.0
+DEFAULT_CRACK: Final = 21  # provisional crack point until the first calibration
+PRESET_COMFORT: Final = "comfort"
+PRESET_ECO: Final = "eco"
+PRESET_AWAY: Final = "away"
+PRESET_NONE: Final = "none"
+PRESETS: Final = [PRESET_COMFORT, PRESET_ECO, PRESET_AWAY]
+PRESET_KEYS: Final = {PRESET_COMFORT: CONF_COMFORT, PRESET_ECO: CONF_ECO, PRESET_AWAY: CONF_AWAY}
+
+BASIC_DEFAULTS: Final[dict] = {
+    CONF_COMFORT: 21.0,
+    CONF_ECO: 20.0,
+    CONF_AWAY: 18.0,
+    CONF_HELPER_ON_PRESET: PRESET_COMFORT,
+    CONF_HELPER_OFF_PRESET: PRESET_ECO,
+    CONF_PREHEAT_ON: True,
+    CONF_USE_OUTDOOR: True,
+}
+
+# Expert settings grouped by section (the order is the form order).
+EXPERT_SECTIONS: Final[dict[str, dict]] = {
+    "valve_band": {
+        CONF_CLOSED_OFFSET: 1,
+        CONF_OPEN_SPAN: 2,
+        CONF_HYSTERESIS: 10.0,
+        CONF_MIN_MOVE_MIN: 30,
+    },
+    "learning": {
+        CONF_HOLD_MIN: 30,
+        CONF_SETTLE_MIN: 120,
+        CONF_FLOW_K: 1.0,
+        CONF_NO_FLOW_K: 0.2,
+        CONF_LEAK_K: 2.0,
+        CONF_ROOM_TOL_K: 0.2,
+        CONF_EVIDENCE: 3,
+        CONF_COOLDOWN_H: 24,
+        CONF_RANGE: 3,
+        CONF_SEARCH_START: 10,
+        CONF_SEARCH_MAX: 40,
+        CONF_LIMIT_MARGIN: 2.0,
+        CONF_LIMIT_STEP_MIN: 10,
+    },
+    "regulation": {
+        CONF_CYCLE_MIN: 5,
+        CONF_DEADBAND_K: 0.2,
+        CONF_KP: 35.0,
+        CONF_KI: 10.0,
+        CONF_KO: 1.0,
+        CONF_FALLBACK_DEMAND: 30.0,
+        CONF_FROST_C: 7.0,
+    },
+    "preheat": {
+        CONF_DEFAULT_SLOPE: 1.0,
+        CONF_DEFAULT_DEAD_MIN: 15,
+        CONF_MARGIN_MIN: 5,
+        CONF_MIN_ANT_MIN: 10,
+        CONF_MAX_ANT_MIN: 360,
+        CONF_RETENTION_D: 30,
+        CONF_REPLAN_MIN: 15,
+    },
+    "exercise": {
+        CONF_EXERCISE_TIME: "09:00:00",
+        CONF_EXERCISE_OUTDOOR_C: 10.0,
+        CONF_DAILY_EXERCISE: True,
+    },
+    "writes": {
+        CONF_RETRY_MIN: 5,
+        CONF_RECAL_DELAY_S: 10,
+    },
+}
+# Optional expert fields (no default value; empty means "off" / "measure").
+EXPERT_OPTIONAL: Final = {"learning": [CONF_RESTING_OVERRIDE, CONF_HEAT_SOURCE]}
+EXPERT_DEFAULTS: Final[dict] = {k: v for sec in EXPERT_SECTIONS.values() for k, v in sec.items()}
+DEFAULT_OPTIONS: Final[dict] = {**BASIC_DEFAULTS, **EXPERT_DEFAULTS}
+
+# Learning status values (per TRV)
+STATUS_IDLE: Final = "idle"
+STATUS_OBSERVING: Final = "observing"
+STATUS_LIMITING: Final = "limiting"
+STATUS_CALIBRATING: Final = "calibrating"
+STATUS_GATED: Final = "gated"
+STATUS_BOUND: Final = "bound reached"
+STATUSES: Final = [STATUS_IDLE, STATUS_OBSERVING, STATUS_LIMITING, STATUS_CALIBRATING, STATUS_GATED, STATUS_BOUND]
+
+# Repair issues
+ISSUE_EXTERNAL: Final = "external_sensor"
+ISSUE_NO_FLOW: Final = "calibration_no_flow"
+ISSUE_ROOM_SENSOR: Final = "room_sensor"
+ISSUE_VTHERM_REMOVED: Final = "vtherm_mode_removed"
+
+EVENT_CRACK_CHANGED: Final = f"{DOMAIN}_crack_point_changed"
+TICK_SECONDS: Final = 60
+STORAGE_VERSION: Final = 1
+ROOM_SENSOR_HOLD_S: Final = 30 * 60
+KNOB_DEBOUNCE_S: Final = 10.0
+EXERCISE_STAGGER_S: Final = 120.0
+
+HEAT_SOURCE_ON_STATES: Final = {"on", "heat", "heating", "true", "running"}
