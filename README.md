@@ -199,6 +199,18 @@ for example a few degrees colder by a cold wall. The integration measures this *
 difference** for each TRV. If automatic measuring doesn't suit a TRV, set **Resting difference
 override** in the expert settings' learning section.
 
+## Load on a Raspberry Pi
+
+The integration is built to be easy on an SD card or eMMC:
+
+- Settings, calibration and learned values are saved within seconds of a change. The 4-hour log,
+  the regulation state and other data that changes all the time are saved at most once an hour, and
+  when Home Assistant stops. A power cut can lose up to the last hour of those.
+- Only the thermostat's attributes go into Home Assistant's history database. The detailed
+  attributes of the other entities are live only; use the 4-hour log to look back.
+
+Files are saved in Home Assistant's own `/config` folder, on whichever disk that is.
+
 ## Migrating from the Versatile Thermostat version
 
 The earlier version sat between Versatile Thermostat and one TRV. Its entries no longer regulate;
@@ -230,6 +242,12 @@ asyncio's loopback sockets on Windows.
 ```powershell
 python -m venv .venv-ha; .venv-ha\Scripts\pip install pytest-homeassistant-custom-component
 .venv-ha\Scripts\python -m pytest tests/ha
+```
+
+`tests/ha/bench_load.py` measures disk writes, database rows and CPU for one room with two TRVs:
+
+```powershell
+.venv-ha\Scripts\python -m pytest -q -s tests/ha/bench_load.py
 ```
 
 The plan for this integration is kept with [OpenSpec](https://github.com/Fission-AI/OpenSpec)

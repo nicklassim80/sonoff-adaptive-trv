@@ -430,3 +430,12 @@ def test_calibrated_flag_persists_and_defaults_true_for_old_data():
     old = learner.to_dict()
     del old["calibrated"]
     assert Learner.from_dict(old).calibrated
+
+
+def test_long_hold_keeps_one_slope_window_of_readings():
+    lr = Learner(21, settings=LearnerSettings())
+    for m in range(600):
+        lr.observe(Sample(m * 60.0, 22, 20, 25.0 + m / 100, 0.0, 20.0, 21.0, True))
+    temps = lr._hold.temps
+    assert len(temps) == 31
+    assert temps[0] == (569 * 60.0, 25.0 + 5.69)  # still the reading from 30 minutes ago

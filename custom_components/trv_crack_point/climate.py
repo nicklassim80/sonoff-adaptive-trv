@@ -28,6 +28,7 @@ async def async_setup_entry(
 
 
 class RoomThermostat(RoomEntity, ClimateEntity):
+    _unrecorded_attributes = frozenset()  # its history graph needs the temperatures
     _attr_name = None  # the device (room) name
     _attr_hvac_modes = [HVACMode.HEAT, HVACMode.OFF]
     _attr_preset_modes = [*PRESETS, PRESET_NONE]

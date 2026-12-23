@@ -11,7 +11,6 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, Event, State, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
-from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -63,7 +62,6 @@ from .const import (
     STATUS_IDLE,
     STATUS_LIMITING,
     STATUS_OBSERVING,
-    STORAGE_VERSION,
 )
 from .core.calibration import (
     RESULT_ABORTED,
@@ -92,6 +90,7 @@ from .core.mapping import (
 )
 from .core.onboard import OnboardReading
 from .core.valverange import KEPT, NO_GAIN, STARTED, RangeSettings, ValveRange
+from .saver import Saver
 
 if TYPE_CHECKING:
     from .room import RoomController
@@ -139,7 +138,7 @@ class TrvController:
         self.sensor_select_entity: str | None = cfg.get(CONF_SENSOR_SELECT)
         self.limit: float = float(cfg.get(CONF_LIMIT, DEFAULT_LIMIT))
 
-        self._store: Store = Store(self.hass, STORAGE_VERSION, f"{DOMAIN}.{key}")
+        self._saver = Saver(self.hass, f"{DOMAIN}.{key}", self._as_dict)
         initial = cfg.get(CONF_CRACK)
         self.learner = Learner(
             int(initial) if initial is not None else DEFAULT_CRACK,
@@ -235,7 +234,7 @@ class TrvController:
     # ------------------------------------------------------------------ lifecycle
 
     async def async_start(self) -> None:
-        stored = await self._store.async_load()
+        stored = await self._saver.load()
         if stored:
             self.learner = Learner.from_dict(stored["learner"], self._learner_settings())
             self.limiter = Limiter.from_dict(stored.get("limiter"))
@@ -250,7 +249,6 @@ class TrvController:
         tracked = [e for e in (self.trv, self.opening_entity, self.closing_entity, self.calibration_entity, self.sensor_select_entity) if e]
         self._unsubs.append(async_track_state_change_event(self.hass, tracked, self._on_state_event))
         self.read_onboard()
-        self._save()
 
     async def async_stop(self) -> None:
         for unsub in self._unsubs:
@@ -262,12 +260,9 @@ class TrvController:
             task.cancel()
         kept = [c.get(CONF_TRV) for c in self.room.entry.options.get(CONF_TRVS, [])]
         if self.trv in kept:
-            await self._store.async_save(self._as_dict())
+            await self._saver.save_now()
         else:  # removed from the room: forget its learning state
-            await self._store.async_remove()
-
-    async def async_remove_store(self) -> None:
-        await self._store.async_remove()
+            await self._saver.remove()
 
     # ------------------------------------------------------------------ listeners
 
@@ -358,9 +353,13 @@ class TrvController:
 
     @callback
     def _on_state_event(self, event: Event) -> None:
+        before = self.reading
         self.read_onboard()
         if event.data.get("entity_id") == self.trv:
-            self._check_trv_setpoint(event.data.get("new_state"))
+            old, new = event.data.get("old_state"), event.data.get("new_state")
+            self._check_trv_setpoint(new)
+            if self.reading == before and available(old) == available(new):
+                return  # setpoint, battery and the like: nothing for the valve
         self.evaluate(observe=False)
 
     # ------------------------------------------------------------------ core loop
@@ -550,7 +549,7 @@ class TrvController:
             if self.learner.crack != band.crack:
                 self.evaluate(observe=False)
                 return
-            self._save()
+            self._saver.routine()
         self._write(self.applied, now, move_cause)
         self.notify()
 
@@ -716,6 +715,7 @@ class TrvController:
             return
         self._sent_setpoint = value
         self._setpoint_sent_at = now
+        self._save()  # a stale value after a power cut would look like a turned knob
         self._spawn(self._call("climate", "set_temperature", {"entity_id": self.trv, "temperature": value}))
 
     def _check_trv_setpoint(self, new_state: State | None) -> None:
@@ -739,6 +739,7 @@ class TrvController:
                 return
             self._sent_setpoint = value
             self._setpoint_sent_at = self._now()
+            self._save()
             self.room.on_knob(self, value)
 
         self._knob_cancel = async_call_later(self.hass, KNOB_DEBOUNCE_S, settled)
@@ -887,7 +888,8 @@ class TrvController:
         }
 
     def _save(self) -> None:
-        self._store.async_delay_save(self._as_dict, 10)
+        """Write soon: something that must survive a power cut changed."""
+        self._saver.soon()
 
     def _update_issue(self, issue: str, active: bool, placeholders: dict[str, str] | None = None) -> None:
         issue_id = f"{issue}_{self.key}"

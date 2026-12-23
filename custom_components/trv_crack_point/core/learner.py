@@ -152,6 +152,9 @@ class Learner:
 
         if s.raw is not None:
             hold.temps.append((s.now, s.raw))
+            # Only the reading from one slope window ago is ever looked up: drop older ones.
+            while len(hold.temps) > 1 and hold.temps[1][0] <= s.now - self.settings.slope_window_s:
+                hold.temps.popleft()
         self._sample_resting(s, usable)
 
         if hold.valid and not hold.judged:

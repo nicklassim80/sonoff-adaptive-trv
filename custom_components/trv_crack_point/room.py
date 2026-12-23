@@ -12,7 +12,6 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
-from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
@@ -59,7 +58,6 @@ from .const import (
     PRESET_KEYS,
     PRESET_NONE,
     ROOM_SENSOR_HOLD_S,
-    STORAGE_VERSION,
     TICK_SECONDS,
 )
 from .core.forecast import Forecast
@@ -67,6 +65,7 @@ from .core.mapping import CAUSE_PREHEAT, CAUSE_REGULATION, CAUSE_SETTING
 from .core.preheat import CycleTracker, PreheatModel, PreheatPlan, PreheatSettings
 from .core.regulation import RegulationSettings, Regulator
 from .core.roomlog import RoomLog
+from .saver import Saver
 from .schedulers import NextChange, action_of, next_change
 from .trv import TrvController
 
@@ -115,7 +114,7 @@ class RoomController:
         self.entry = entry
         self.options: dict[str, Any] = {**DEFAULT_OPTIONS, **entry.options}
         self.name: str = entry.data.get(CONF_NAME) or entry.title
-        self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.room_{entry.entry_id}")
+        self._saver = Saver(hass, f"{DOMAIN}.room_{entry.entry_id}", self._as_dict)
 
         self.trvs: dict[str, TrvController] = {}
         for cfg in self.options.get(CONF_TRVS, []):
@@ -198,7 +197,7 @@ class RoomController:
     # ------------------------------------------------------------------ lifecycle
 
     async def async_start(self) -> None:
-        stored = await self._store.async_load()
+        stored = await self._saver.load()
         if stored:
             self.hvac_mode = stored.get("hvac_mode", MODE_HEAT)
             self.preset = stored.get("preset", PRESET_NONE)
@@ -233,7 +232,7 @@ class RoomController:
         self._unsubs.clear()
         for trv in self.trvs.values():
             await trv.async_stop()
-        await self._store.async_save(self._as_dict())
+        await self._saver.save_now()
 
     def _now(self) -> float:
         return dt_util.utcnow().timestamp()
@@ -421,7 +420,10 @@ class RoomController:
             trv.evaluate(observe=False)
         self.demand_cause = CAUSE_REGULATION
         self.roomlog.cycle(now, self._cycle_line())
-        self._save()
+        if cause == CAUSE_REGULATION:
+            self._saver.routine()
+        else:
+            self._save()
         self.notify()
 
     def _cycle_line(self) -> dict[str, Any]:
@@ -643,6 +645,7 @@ class RoomController:
         )
         if cycle is not None:
             self.model.add(cycle, now, self.preheat_settings)
+            self._save()
             self.log(
                 f"preheat learned: dead time {cycle.dead_min:.0f} min, slope {cycle.slope:.2f} °C/h"
                 + (" (limited)" if cycle.limited else "")
@@ -655,6 +658,7 @@ class RoomController:
         """A valve range changed: heating cycles from now on count instead of the earlier ones."""
         self.model.output_changed(self._now())
         self.tracker.abort()
+        self._save()
 
     @callback
     def reset_preheat_learning(self) -> None:
@@ -779,11 +783,8 @@ class RoomController:
         }
 
     def _save(self) -> None:
-        self._store.async_delay_save(self._as_dict, 10)
-
-    async def async_remove_trv_store(self, trv_entity: str) -> None:
-        store: Store = Store(self.hass, STORAGE_VERSION, f"{DOMAIN}.{trv_key(self.entry.entry_id, trv_entity)}")
-        await store.async_remove()
+        """Write soon: something that must survive a power cut changed."""
+        self._saver.soon()
 
 
 def initial_trv(trv: str, limit: float, crack: int | None, found: dict[str, Any]) -> dict[str, Any]:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from homeassistant.const import MATCH_ALL
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 
@@ -19,7 +21,21 @@ def room_device(room: RoomController) -> DeviceInfo:
     )
 
 
-class RoomEntity(Entity):
+class QuietEntity(Entity):
+    """Hands its state to Home Assistant only when the value or an attribute changed."""
+
+    _written: tuple | None = None
+
+    @callback
+    def _update(self) -> None:
+        now = (self.state, self.state_attributes, self.extra_state_attributes)
+        if now != self._written:
+            self._written = now
+            self.async_write_ha_state()
+
+
+class RoomEntity(QuietEntity):
+    _unrecorded_attributes = frozenset({MATCH_ALL})  # details stay live, but out of the database
     _attr_has_entity_name = True
     _attr_should_poll = False
 
@@ -30,10 +46,11 @@ class RoomEntity(Entity):
         self._attr_device_info = room_device(room)
 
     async def async_added_to_hass(self) -> None:
-        self.async_on_remove(self.room.add_listener(self.async_write_ha_state))
+        self.async_on_remove(self.room.add_listener(self._update))
 
 
-class TrvEntity(Entity):
+class TrvEntity(QuietEntity):
+    _unrecorded_attributes = frozenset({MATCH_ALL})
     _attr_has_entity_name = True
     _attr_should_poll = False
 
@@ -51,4 +68,4 @@ class TrvEntity(Entity):
         self._attr_device_info = info
 
     async def async_added_to_hass(self) -> None:
-        self.async_on_remove(self.controller.add_listener(self.async_write_ha_state))
+        self.async_on_remove(self.controller.add_listener(self._update))
