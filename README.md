@@ -252,3 +252,7 @@ python -m venv .venv-ha; .venv-ha\Scripts\pip install pytest-homeassistant-custo
 
 The plan for this integration is kept with [OpenSpec](https://github.com/Fission-AI/OpenSpec)
 under `openspec/`.
+
+## License
+
+[MIT](LICENSE)

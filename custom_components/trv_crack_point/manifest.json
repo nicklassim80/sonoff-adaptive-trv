@@ -1,9 +1,11 @@
 {
   "domain": "trv_crack_point",
   "name": "Sonoff Adaptive TRV",
+  "after_dependencies": [
+    "weather"
+  ],
   "codeowners": [],
   "config_flow": true,
-  "after_dependencies": ["weather"],
   "dependencies": [],
   "documentation": "https://github.com/",
   "integration_type": "helper",
