@@ -14,7 +14,7 @@ def room_device(room: RoomController) -> DeviceInfo:
     return DeviceInfo(
         identifiers={(DOMAIN, room.entry.entry_id)},
         name=room.name,
-        manufacturer="TRV Crack Point",
+        manufacturer="Sonoff Adaptive TRV",
         model="Room thermostat",
     )
 
@@ -44,7 +44,7 @@ class TrvEntity(Entity):
         info = DeviceInfo(
             identifiers={(DOMAIN, controller.key)},
             name=f"{controller.name} crack point",
-            manufacturer="TRV Crack Point",
+            manufacturer="Sonoff Adaptive TRV",
             model="Valve band controller",
             via_device=(DOMAIN, controller.room.entry.entry_id),
         )

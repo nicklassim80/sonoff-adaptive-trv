@@ -1,9 +1,9 @@
-# TRV Crack Point
+# Sonoff Adaptive TRV
 
 A Home Assistant custom integration that turns a room with a room temperature sensor and one or
 more Sonoff TRVZB valves (Zigbee2MQTT) into a thermostat. No other thermostat integration is needed.
 
-A TRVZB only regulates inside a window of about 3 percentage points. The **crack point** is the
+A TRVZB on a typical radiator valve only regulates inside a window of about 3 percentage points. The **crack point** is the
 valve opening where water starts to flow, for example 21 %. It differs per radiator and drifts by
 about ±1 % over time. For each room, this integration:
 
@@ -14,6 +14,8 @@ about ±1 % over time. For each room, this integration:
   - 1–33 % → crack
   - 34–66 % → crack + 1
   - 67–100 % → crack + 2
+- **widens that band for valves that need more**, one TRV at a time (see Valve range).
+- **looks 2 hours ahead** when you give it a weather entity with an hourly forecast.
 - **finds each crack point by itself.** The first time the room is below target while heating, a
   TRV closes to 10 % for 2 h so the cover cools, then opens 1 % every 30 min until its own sensor
   rises 1 K. One TRV of a room searches at a time. This takes a few hours, once per TRV.
@@ -26,7 +28,7 @@ about ±1 % over time. For each room, this integration:
 ## Install
 
 **HACS (custom repository):** in HACS → ⋮ → Custom repositories, add this repository's Git URL
-with type *Integration*, install **TRV Crack Point**, and restart Home Assistant.
+with type *Integration*, install **Sonoff Adaptive TRV**, and restart Home Assistant.
 
 **Manual:** copy `custom_components/trv_crack_point/` to `/config/custom_components/` on the Home
 Assistant server (over Samba or SSH), then restart Home Assistant.
@@ -40,11 +42,12 @@ Assistant server (over Samba or SSH), then restart Home Assistant.
 
 ## Set up a room
 
-Settings → Devices & services → Add integration → **TRV Crack Point**.
+Settings → Devices & services → Add integration → **Sonoff Adaptive TRV**.
 
-Once, choose **Global settings** and pick the outdoor temperature sensor (optional). All rooms
-share it, and valve exercise always uses it. Change it later with that entry's **Configure**;
-the rooms reload with the new sensor.
+Once, choose **Global settings** and pick the outdoor temperature sensor and a weather entity with
+an hourly forecast (both optional). All rooms share them, and valve exercise always uses the
+outdoor temperature. Without an outdoor sensor reading, the weather entity's current temperature
+is used. Change them later with that entry's **Configure**; the rooms then reload.
 
 For each room, add the integration again and choose **Add a room**:
 
@@ -114,12 +117,34 @@ mornings start earlier. Until then it uses the mean of the learned cycles, or 1.
 The room device shows the next preheat start, the learned heating slope, dead time and number of
 cycles. The **Preheating** switch turns it off.
 
+## Weather forecast
+
+With a weather entity chosen, rooms that use the outdoor sensor regulate and preheat with the
+outdoor temperature now plus the average change the forecast expects over the next 2 hours. Only
+the change is used, so a forecast that is a few degrees off for your address does no harm. It is
+fetched every 30 minutes; if it is missing or more than 3 hours old, only the current temperature
+counts. The demand sensor shows it as `outdoor_expected`. Change the hours in the expert settings
+(regulation); 0 turns the forecast off. In simulation it made little difference.
+
+## Valve range
+
+Each TRV starts with a range of 2 % above its crack point (expert setting) and widens it by itself:
+
+- When the room needs 100 % heat, the TRV is at the top of its range and its onboard temperature
+  has been level for 30 minutes, it tries a third more (at least 1 %).
+- If the onboard temperature rises at least 0.3 K within 30 minutes, the wider range is kept.
+  Otherwise it goes back and waits a week before trying again.
+
+This takes days to weeks of cold weather for a valve that needs 10 % or more. If you know the range,
+set **Valve range** on the TRV's device; that turns **Automatic valve range** off for that TRV.
+After a range widens, preheating relearns how fast the room heats.
+
 ## Calm valve movement
 
 The goal is a valve that sits still at the lowest opening that holds the room:
 
 - Within ±0.2 K of target the demand is held.
-- A TRV moves one step at a time, only when the demand is clearly past a step boundary (10 %), and
+- A TRV moves one step at a time (up to a third of a wide range), only when the demand is clearly past a step boundary (10 %), and
   at most once every 30 minutes (expert setting).
 - Mode, preset and target changes, preheat, the limit, calibration and exercise move a valve right away.
 
@@ -148,11 +173,13 @@ cycles learned.
 | Entity | Purpose |
 |---|---|
 | Crack point (number) | Current crack point. Setting it counts as calibrated. |
+| Valve range (number) | How far the TRV opens above its crack point. Setting it turns automatic widening off. |
 | Onboard temperature limit (number) | Maximum TRV onboard temperature. |
 | Onboard temperature (sensor) | TRV reading with the calibration offset removed. |
 | Applied opening (sensor) | The opening actually sent to the TRV. |
 | Learning status (sensor) | Idle, observing, limiting, calibrating, paused or bound reached. Attributes: reason, evidence, last hold, history, calibration, valve moves, last full stroke and daily move. |
 | Learning (switch) | Turns crack point learning on or off. |
+| Automatic valve range (switch) | Widens the valve range when the radiator needs more. |
 | Calibrate crack point (button) | Starts a check around the crack point; press again to cancel. |
 | Recalibrate valve (button) | Drives the valve 100 % → 0 % and back. |
 

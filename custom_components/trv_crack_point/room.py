@@ -7,13 +7,14 @@ from collections.abc import Callable
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, UnitOfTemperature
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from datetime import timedelta
 
@@ -24,6 +25,7 @@ from .const import (
     CONF_DEFAULT_DEAD_MIN,
     CONF_DEFAULT_SLOPE,
     CONF_FALLBACK_DEMAND,
+    CONF_FORECAST_H,
     CONF_FROST_C,
     CONF_HELPER_OFF_PRESET,
     CONF_HELPER_ON_PRESET,
@@ -38,6 +40,7 @@ from .const import (
     CONF_KIND,
     CONF_OUTDOOR_SENSOR,
     CONF_USE_OUTDOOR,
+    CONF_WEATHER,
     KIND_GLOBAL,
     CONF_PREHEAT_ON,
     CONF_REPLAN_MIN,
@@ -49,6 +52,8 @@ from .const import (
     DEFAULT_OPTIONS,
     DOMAIN,
     EXERCISE_STAGGER_S,
+    FORECAST_REFRESH_S,
+    FORECAST_RETRY_S,
     ISSUE_ROOM_SENSOR,
     PRESET_COMFORT,
     PRESET_KEYS,
@@ -57,6 +62,7 @@ from .const import (
     STORAGE_VERSION,
     TICK_SECONDS,
 )
+from .core.forecast import Forecast
 from .core.mapping import CAUSE_PREHEAT, CAUSE_REGULATION, CAUSE_SETTING
 from .core.preheat import CycleTracker, PreheatModel, PreheatPlan, PreheatSettings
 from .core.regulation import RegulationSettings, Regulator
@@ -82,6 +88,12 @@ def outdoor_sensor(hass: HomeAssistant) -> str | None:
     """The outdoor sensor chosen in the global settings, if any."""
     entry = global_entry(hass)
     return entry.options.get(CONF_OUTDOOR_SENSOR) if entry is not None else None
+
+
+def weather_entity(hass: HomeAssistant) -> str | None:
+    """The weather entity chosen in the global settings, if any."""
+    entry = global_entry(hass)
+    return entry.options.get(CONF_WEATHER) if entry is not None else None
 
 
 def trv_key(entry_id: str, trv_entity: str) -> str:
@@ -124,8 +136,12 @@ class RoomController:
 
         self.room_temperature: float | None = None  # live reading, kept 30 min when unavailable
         self.room_stale = False
-        self.outdoor: float | None = None  # used by regulation and preheat (None if the room opts out)
-        self.outdoor_reading: float | None = None  # the global sensor, also for valve exercise
+        self.outdoor: float | None = None  # measured now (None if the room opts out)
+        self.outdoor_ahead: float | None = None  # now plus the forecast change: regulation and preheat
+        self.outdoor_reading: float | None = None  # the global sensor or weather, also for valve exercise
+        self.weather_entity: str | None = weather_entity(hass)
+        self.forecast = Forecast()
+        self._forecast_next: float | None = None  # when to fetch again
         self.outdoor_entity: str | None = outdoor_sensor(hass)
         self.demand: float | None = None
         self.demand_cause: str = CAUSE_REGULATION
@@ -200,6 +216,8 @@ class RoomController:
         watched = [self.options[CONF_ROOM_SENSOR]]
         if self.outdoor_entity:
             watched.append(self.outdoor_entity)
+        if self.weather_entity:
+            watched.append(self.weather_entity)
         self._unsubs.append(async_track_state_change_event(self.hass, watched, self._on_sensor))
         helpers = [e for e in self.options.get(CONF_SCHEDULERS, []) if e.startswith("schedule.")]
         if helpers:
@@ -248,7 +266,63 @@ class RoomController:
             self.room_temperature = None
         entity = self.outdoor_entity
         self.outdoor_reading = _value(self.hass.states.get(entity)) if entity else None
+        if self.outdoor_reading is None:
+            self.outdoor_reading = self._weather_now()
         self.outdoor = self.outdoor_reading if self.options.get(CONF_USE_OUTDOOR, True) else None
+        self.outdoor_ahead = self.outdoor
+        if self.outdoor is not None:
+            self.outdoor_ahead = self.outdoor + (self.forecast_change(now) or 0.0)
+
+    def forecast_change(self, now: float) -> float | None:
+        """Mean outdoor change expected over the forecast hours, or None without a forecast."""
+        return self.forecast.change(now, float(self.options[CONF_FORECAST_H]))
+
+    def _weather_celsius(self, value: Any) -> float:
+        state = self.hass.states.get(self.weather_entity or "")
+        unit = state.attributes.get("temperature_unit") if state is not None else None
+        return TemperatureConverter.convert(float(value), unit or UnitOfTemperature.CELSIUS, UnitOfTemperature.CELSIUS)
+
+    def _weather_now(self) -> float | None:
+        state = self.hass.states.get(self.weather_entity) if self.weather_entity else None
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return None
+        value = state.attributes.get("temperature")
+        return None if value is None else self._weather_celsius(value)
+
+    @callback
+    def _refresh_forecast(self, now: float) -> None:
+        """Fetch the hourly forecast every 30 minutes (5 minutes after a failure)."""
+        if (
+            not self.weather_entity
+            or not self.options.get(CONF_USE_OUTDOOR, True)
+            or float(self.options[CONF_FORECAST_H]) <= 0
+            or (self._forecast_next is not None and now < self._forecast_next)
+        ):
+            return
+        self._forecast_next = now + FORECAST_RETRY_S
+        self.hass.async_create_task(self._fetch_forecast(self.weather_entity))
+
+    async def _fetch_forecast(self, entity: str) -> None:
+        try:
+            response = await self.hass.services.async_call(
+                "weather",
+                "get_forecasts",
+                {"entity_id": entity, "type": "hourly"},
+                blocking=True,
+                return_response=True,
+            )
+            points = []
+            for item in response[entity]["forecast"]:
+                when = dt_util.parse_datetime(str(item["datetime"]))
+                if when is not None and item.get("temperature") is not None:
+                    points.append((dt_util.as_utc(when).timestamp(), self._weather_celsius(item["temperature"])))
+        except Exception:  # noqa: BLE001 - without a forecast the current temperature is used
+            _LOGGER.debug("no hourly forecast from %s", entity, exc_info=True)
+            return
+        if points:
+            now = self._now()
+            self.forecast.set(points, now)
+            self._forecast_next = now + FORECAST_REFRESH_S
 
     @callback
     def _on_sensor(self, event: Event) -> None:
@@ -269,6 +343,7 @@ class RoomController:
     @callback
     def _on_tick(self, _now: Any = None) -> None:
         now = self._now()
+        self._refresh_forecast(now)
         self._read_sensors(now)
         local = dt_util.now()
         for trv in self.trvs.values():
@@ -315,7 +390,7 @@ class RoomController:
                 ):
                     self._end_preheat("reached target" if room >= self.target - 0.2 else "slot passed")
                     cause = CAUSE_PREHEAT
-                    demand = self.regulator.update(now, room, self.target, self.outdoor, settings)
+                    demand = self.regulator.update(now, room, self.target, self.outdoor_ahead, settings)
                 else:
                     demand = 100.0
                     self.regulator.last_at = now
@@ -325,7 +400,7 @@ class RoomController:
             else:
                 assert room is not None
                 freeze = any(t.busy for t in self.trvs.values())
-                demand = self.regulator.update(now, room, self.target, self.outdoor, settings, freeze)
+                demand = self.regulator.update(now, room, self.target, self.outdoor_ahead, settings, freeze)
         else:
             frost = float(self.options[CONF_FROST_C])
             if room is None:
@@ -353,6 +428,7 @@ class RoomController:
         return {
             "room": self.room_temperature,
             "outdoor": self.outdoor,
+            "outdoor_ahead": None if self.outdoor_ahead is None else round(self.outdoor_ahead, 1),
             "target": self.target,
             "preset": self.preset,
             "mode": self.hvac_mode,
@@ -466,7 +542,7 @@ class RoomController:
         if target is None or room is None:
             return
         settings = self.preheat_settings
-        self.anticipation_min = self.model.anticipation_min(room, target, self.outdoor, settings)
+        self.anticipation_min = self.model.anticipation_min(room, target, self.outdoor_ahead, settings)
         if self.plan.active:
             if self.plan.slot_time == change.at and self.plan.should_withdraw(now, change.at, self.anticipation_min, settings):
                 self._withdraw_preheat()
@@ -575,6 +651,12 @@ class RoomController:
             self.model.prune(now, self.preheat_settings)
 
     @callback
+    def heat_output_changed(self) -> None:
+        """A valve range changed: heating cycles from now on count instead of the earlier ones."""
+        self.model.output_changed(self._now())
+        self.tracker.abort()
+
+    @callback
     def reset_preheat_learning(self) -> None:
         self.model.reset()
         self.tracker.abort()
@@ -640,6 +722,8 @@ class RoomController:
             "room_temperature": self.room_temperature,
             "outdoor_temperature": self.outdoor_reading,
             "outdoor_used": self.outdoor is not None,
+            "outdoor_expected": None if self.outdoor_ahead is None else round(self.outdoor_ahead, 1),
+            "forecast_used": self.outdoor is not None and self.forecast_change(self._now()) is not None,
             "target": self.target,
             "preset": self.preset,
             **self.regulator.parts(),

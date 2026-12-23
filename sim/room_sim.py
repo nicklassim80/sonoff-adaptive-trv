@@ -6,22 +6,28 @@ morning preheats learned online (core/preheat.py). One step per minute. Schedule
 from 06:30, eco 20 °C from 22:00. Physical parameters are assumptions (see sim/README.md).
 
     python sim/room_sim.py            # default settings
+    python sim/room_sim.py --ranges   # valves that need 2, 6 and 12 % above the crack point
+    python sim/room_sim.py --forecast # regulation and preheat with a 0, 2 and 6 h forecast
     python sim/room_sim.py --tune     # grid search over Kp, Ki, Ko and the default slope
 """
 
 from __future__ import annotations
 
+import bisect
 import math
+import random
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "trv_crack_point"))
 
+from core.forecast import Forecast  # noqa: E402
 from core.limiter import Limiter  # noqa: E402
 from core.mapping import Band, CalmStepper, apply_cap  # noqa: E402
 from core.preheat import CycleTracker, PreheatModel, PreheatPlan, PreheatSettings  # noqa: E402
 from core.regulation import RegulationSettings, Regulator  # noqa: E402
+from core.valverange import KEPT, STARTED, RangeSettings, ValveRange  # noqa: E402
 
 MIN = 60.0
 COMFORT, ECO = 21.0, 20.0
@@ -34,6 +40,7 @@ class Radiator:
     crack: int
     k_flow: float  # radiator heating per minute at full flow
     k_room_heat: float  # room heated by this radiator per minute per K
+    valve_range: int = 2  # full flow this far above the crack point
     k_rad_loss: float = 0.01
     k_cover: float = 0.1
     cover_coupling: float = 0.7
@@ -43,7 +50,7 @@ class Radiator:
     def flow(self, opening: int) -> float:
         if opening < self.crack:
             return 0.0
-        return min(1.0, (opening - self.crack + 1) / 3.0)
+        return min(1.0, (opening - self.crack + 1) / (self.valve_range + 1))
 
 
 @dataclass
@@ -60,6 +67,9 @@ class Trv:
     limiter: Limiter = field(default_factory=Limiter)
     applied: int | None = None
     moves: list = field(default_factory=list)  # minute of each move
+    range: ValveRange = field(default_factory=ValveRange)
+    kept: list = field(default_factory=list)  # (day, range) each time it widened
+    trials: int = 0
 
 
 @dataclass
@@ -71,6 +81,8 @@ class Outcome:
     moves_per_day_steady: list
     cycles: int
     slope: float
+    withdrawn: int = 0
+    ranges: list = field(default_factory=list)
     minutes: list = field(default_factory=list)
     room: list = field(default_factory=list)
     target: list = field(default_factory=list)
@@ -86,6 +98,26 @@ def outdoor_at(day: float, hour: float) -> float:
         return 2.0
     mean = 6.0 if day < 7 else (-2.0 if day < 14 else -6.0)
     return mean + 3.0 * math.sin((hour - 9) / 24 * 2 * math.pi)
+
+
+def front_weather(seed: int, days: int):
+    """Changeable weather: every 6-30 h the level moves to a new value (-8..10 °C) within 2-6 h."""
+    rng = random.Random(seed)
+    levels, t, level = [(0.0, 4.0)], 0.0, 4.0
+    while t < (days + 2) * 24:
+        t += rng.uniform(6, 30)
+        levels.append((t, level))
+        level = rng.uniform(-8, 10)
+        t += rng.uniform(2, 6)
+        levels.append((t, level))
+
+    def at(minute: float) -> float:
+        h = minute / 60
+        i = bisect.bisect_right(levels, (h, 99.0))
+        (h0, a), (h1, b) = levels[i - 1], levels[i]
+        return a + (b - a) * (h - h0) / (h1 - h0) + 2.0 * math.sin((h % 24 - 9) / 24 * 2 * math.pi)
+
+    return at
 
 
 def scheduled(hour: float) -> float:
@@ -111,20 +143,30 @@ def simulate(
     min_move_min: float = 30.0,
     cycle_min: int = 5,
     keep_series: bool = False,
+    valve_range: int = 2,
+    auto_range: bool = True,
+    forecast_h: float = 0.0,
+    forecast_use: str = "both",  # regulation | preheat | both
+    fronts: int | None = None,  # seed for changeable weather instead of the calm weeks
+    range_settings: RangeSettings | None = None,
 ) -> Outcome:
     reg = reg or RegulationSettings()
     pre = pre or PreheatSettings()
     house = House()
+    weather = front_weather(fronts, days) if fronts is not None else lambda m: outdoor_at(m / 1440, (m / 60) % 24)
     trvs = [
-        Trv(Radiator(crack=20, k_flow=0.020, k_room_heat=0.0008)),  # large radiator
-        Trv(Radiator(crack=24, k_flow=0.025, k_room_heat=0.0005)),  # small radiator
+        Trv(Radiator(crack=20, k_flow=0.020, k_room_heat=0.0008, valve_range=valve_range)),  # large radiator
+        Trv(Radiator(crack=24, k_flow=0.025, k_room_heat=0.0005, valve_range=valve_range)),  # small radiator
     ]
+    for tr in trvs:
+        tr.range.auto = auto_range
+    range_settings = range_settings or RangeSettings()
     regulator = Regulator()
     model = PreheatModel()
     tracker = CycleTracker()
     plan = PreheatPlan()
     room = 20.0
-    target = ECO
+    target = last_sched = ECO
     demand = 0.0
     out = Outcome(0, 0, [], -99, [], 0, 0)
     errs: list[float] = []
@@ -133,38 +175,46 @@ def simulate(
         t = m * MIN
         day = m / 1440.0
         hour = (m / 60.0) % 24
-        outdoor = outdoor_at(day, hour)
+        outdoor = weather(m)
+        used = outdoor
+        if forecast_h:
+            hours = [(m // 60 + i) * 60 for i in range(int(forecast_h) + 3)]
+            fc = Forecast([(h * MIN, weather(h)) for h in hours], t)
+            used = outdoor + (fc.change(t, forecast_h) or 0.0)
         sched = scheduled(hour)
         cause_bypass = False
-        if sched != target and not (plan.active and sched == plan.target):
-            target = sched
-            cause_bypass = True
-            if plan.active and target != plan.target:
+        if sched != last_sched:  # the schedule acts only at its own times, so a preheat runs undisturbed
+            last_sched = sched
+            if sched != target:
+                target = sched
+                cause_bypass = True
                 plan.stop()
         sensed = round(room / house.sensor_step) * house.sensor_step
 
         if m % cycle_min == 0 or cause_bypass:
             when, nxt = next_change(m)
-            ant = model.anticipation_min(sensed, nxt, outdoor, pre)
+            ant = model.anticipation_min(sensed, nxt, used if forecast_use != "regulation" else outdoor, pre)
+            regulate_with = used if forecast_use != "preheat" else outdoor
             if not plan.active and nxt > target and plan.should_start(t, when * MIN, ant):
                 plan.start(t, when * MIN, nxt)
                 target = nxt
                 cause_bypass = True
             elif plan.active and plan.should_withdraw(t, plan.slot_time, ant, pre):
                 plan.stop()
+                out.withdrawn += 1
                 target = scheduled(hour)
                 cause_bypass = True
             if plan.active:
                 if sensed >= target - pre.handover_k or t > plan.slot_time + 3600:
                     plan.stop()
                     cause_bypass = True
-                    demand = regulator.update(t, sensed, target, outdoor, reg)
+                    demand = regulator.update(t, sensed, target, regulate_with, reg)
                 else:
                     demand = 100.0
                     regulator.last_at = t
             else:
-                demand = regulator.update(t, sensed, target, outdoor, reg)
-            limited = any(tr.limiter.is_limiting(tr.stepper.opening(Band(tr.radiator.crack)) or 0) for tr in trvs)
+                demand = regulator.update(t, sensed, target, regulate_with, reg)
+            limited = any(tr.limiter.is_limiting(tr.stepper.opening(Band(tr.radiator.crack, open_span=tr.range.current(2))) or 0) for tr in trvs)
             cycle = tracker.feed(t, sensed, target, outdoor, demand, True, limited, pre)
             if cycle is not None:
                 model.add(cycle, t, pre)
@@ -172,11 +222,23 @@ def simulate(
         heat = 0.0
         for tr in trvs:
             r = tr.radiator
-            band = Band(r.crack)
+            band = Band(r.crack, open_span=tr.range.current(2))
             mapped = tr.stepper.update(demand, band, t, hysteresis, min_move_min * 60, bypass=cause_bypass)
             raw = round(r.cover / house.sensor_step) * house.sensor_step
-            cap = tr.limiter.update(t, raw, LIMIT, 2.0, 600.0, mapped, band.closed)
+            cap = tr.limiter.update(t, raw, LIMIT, 2.0, 600.0, mapped, band.closed, band.move_step)
             applied = apply_cap(mapped, cap)
+            eligible = demand >= 100 and applied == band.full and not tr.limiter.is_limiting(mapped) and raw - sensed >= 2
+            event = tr.range.tick(t, raw, eligible, 2, range_settings)
+            if event is not None:
+                if event == STARTED:
+                    tr.trials += 1
+                    tr.stepper.index = tr.range.trial
+                    tr.stepper.last_move_at = t
+                elif event == KEPT:
+                    model.output_changed(t)
+                    tr.kept.append((round(day, 1), tr.range.span))
+                applied = tr.stepper.opening(Band(r.crack, open_span=tr.range.current(2)))
+                applied = min(applied, r.crack + tr.range.current(2))
             if applied != tr.applied:
                 if tr.applied is not None:
                     tr.moves.append(m)
@@ -211,6 +273,7 @@ def simulate(
         for mm in tr.moves:
             per_day[mm // 1440] += 1
         out.moves_per_day_steady.append(max(per_day[22:days]) if days > 22 else max(per_day))
+    out.ranges = [(tr.kept, tr.trials) for tr in trvs]
     out.cycles = len(model.cycles)
     out.slope = model.slope(20.0, 0.0, pre)[0]
     return out
@@ -225,7 +288,7 @@ def summary(name: str, o: Outcome) -> str:
         f"{name:<34} RMS {o.rms:4.2f} K  offset {o.mean_offset:+.2f} K  "
         f"preheat ±10 min {within}/{len(o.preheat_errors)} (worst {worst:.0f} min, missed {missed})  "
         f"onboard max {o.max_over_limit:+.1f} K vs limit  moves/day (steady) {o.moves_per_day_steady}  "
-        f"cycles {o.cycles} slope@0°C {o.slope:.2f}"
+        f"withdrawn {o.withdrawn}  cycles {o.cycles} slope@0°C {o.slope:.2f}"
     )
 
 
@@ -280,7 +343,34 @@ def tune() -> None:
         print(summary(f"default slope {slope}", o))
 
 
+def ranges() -> None:
+    for width in (2, 6, 12):
+        for auto in (False, True):
+            o = simulate(valve_range=width, auto_range=auto)
+            print(summary(f"valve needs {width} %, {'automatic' if auto else 'fixed 2 %'}", o))
+            if auto:
+                for name, (kept, trials) in zip("AB", o.ranges):
+                    print(f"    TRV {name}: {trials} trials, widened (day, range) {kept}")
+
+
+def forecasts() -> None:
+    for hours in (0, 2, 6):
+        print(summary(f"calm weather, forecast {hours} h", simulate(forecast_h=hours)))
+        runs = [simulate(forecast_h=hours, fronts=seed) for seed in range(1, 6)]
+        errs = [e for o in runs for e in o.preheat_errors if e is not None]
+        print(
+            f"  5 runs with fronts: RMS {sum(o.rms for o in runs) / 5:.2f} K, preheat within 10 min "
+            f"{sum(abs(e) <= 10 for e in errs)}/{sum(len(o.preheat_errors) for o in runs)}, mean error {sum(map(abs, errs)) / len(errs):.1f} min"
+        )
+
+
 def main() -> None:
+    if "--ranges" in sys.argv:
+        ranges()
+        return
+    if "--forecast" in sys.argv:
+        forecasts()
+        return
     if "--tune" in sys.argv:
         tune()
         return

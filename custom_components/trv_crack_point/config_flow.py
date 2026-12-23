@@ -6,6 +6,7 @@ from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components.weather import WeatherEntityFeature
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import section
@@ -33,6 +34,7 @@ from .const import (
     CONF_TRV,
     CONF_TRVS,
     CONF_USE_OUTDOOR,
+    CONF_WEATHER,
     CONFIG_VERSION,
     DEFAULT_LIMIT,
     DOMAIN,
@@ -64,6 +66,7 @@ TEMP_SELECTOR = _num(5, 30, 0.5, "°C")
 TRV_SELECTOR = selector.EntitySelector(selector.EntitySelectorConfig(domain="climate"))
 TRVS_SELECTOR = selector.EntitySelector(selector.EntitySelectorConfig(domain="climate", multiple=True))
 TEMP_SENSOR = selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor", device_class="temperature"))
+WEATHER_SELECTOR = selector.EntitySelector(selector.EntitySelectorConfig(domain="weather"))
 NUMBER_SELECTOR = selector.EntitySelector(selector.EntitySelectorConfig(domain="number"))
 SCHEDULERS_SELECTOR = selector.EntitySelector(selector.EntitySelectorConfig(domain=["switch", "schedule"], multiple=True))
 PRESET_SELECTOR = selector.SelectSelector(
@@ -73,7 +76,9 @@ PRESET_SELECTOR = selector.SelectSelector(
 # Expert field selectors.
 EXPERT_SELECTORS: dict[str, Any] = {
     "closed_offset": _num(0, 10, 1, "%"),
-    "open_span": _num(0, 20, 1, "%"),
+    "open_span": _num(0, 60, 1, "%"),
+    "range_max": _num(1, 60, 1, "%"),
+    "range_gain": _num(0.1, 5, 0.1, "K"),
     "hysteresis": _num(0, 30, 1, "%"),
     "min_move_minutes": _num(0, 240, 1, "min"),
     "hold_minutes": _num(5, 180, 1, "min"),
@@ -96,6 +101,7 @@ EXPERT_SELECTORS: dict[str, Any] = {
     "kp": _num(0, 200, 1, "%/K"),
     "ki": _num(0, 100, 0.5, "%/(K·h)"),
     "ko": _num(0, 10, 0.1, "%/K"),
+    "forecast_hours": _num(0, 12, 1, "h"),
     "fallback_demand": _num(0, 100, 1, "%"),
     "frost_temperature": _num(3, 12, 0.5, "°C"),
     "default_slope": _num(0.1, 10, 0.1, "°C/h"),
@@ -127,6 +133,26 @@ def rooms_of(hass: HomeAssistant, exclude: str | None = None) -> dict[str, str]:
 def _name(hass: HomeAssistant, entity_id: str) -> str:
     state = hass.states.get(entity_id)
     return (state.name if state is not None else None) or entity_id
+
+
+def _global_schema(current: dict[str, Any]) -> vol.Schema:
+    return vol.Schema(
+        {
+            vol.Optional(key, description={"suggested_value": current.get(key)}): sel
+            for key, sel in ((CONF_OUTDOOR_SENSOR, TEMP_SENSOR), (CONF_WEATHER, WEATHER_SELECTOR))
+        }
+    )
+
+
+def _global_options(user_input: dict[str, Any]) -> dict[str, Any]:
+    return {k: user_input[k] for k in (CONF_OUTDOOR_SENSOR, CONF_WEATHER) if user_input.get(k)}
+
+
+def _global_errors(hass: HomeAssistant, user_input: dict[str, Any]) -> dict[str, str]:
+    state = hass.states.get(user_input.get(CONF_WEATHER) or "")
+    if state is not None and not state.attributes.get("supported_features", 0) & WeatherEntityFeature.FORECAST_HOURLY:
+        return {CONF_WEATHER: "no_hourly_forecast"}
+    return {}
 
 
 class _TrvSteps:
@@ -202,14 +228,16 @@ class RoomConfigFlow(_TrvSteps, ConfigFlow, domain=DOMAIN):
         return self.async_show_menu(step_id="user", menu_options=["room", "global_settings"])
 
     async def async_step_global_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """The one global settings entry: the outdoor sensor shared by all rooms."""
+        """The one global settings entry: the outdoor sensor and weather shared by all rooms."""
         await self.async_set_unique_id(KIND_GLOBAL)
         self._abort_if_unique_id_configured()
-        if user_input is not None:
-            options = {CONF_OUTDOOR_SENSOR: user_input[CONF_OUTDOOR_SENSOR]} if user_input.get(CONF_OUTDOOR_SENSOR) else {}
-            return self.async_create_entry(title="Global settings", data={CONF_KIND: KIND_GLOBAL}, options=options)
+        errors = _global_errors(self.hass, user_input or {})
+        if user_input is not None and not errors:
+            return self.async_create_entry(
+                title="Global settings", data={CONF_KIND: KIND_GLOBAL}, options=_global_options(user_input)
+            )
         return self.async_show_form(
-            step_id="global_settings", data_schema=vol.Schema({vol.Optional(CONF_OUTDOOR_SENSOR): TEMP_SENSOR})
+            step_id="global_settings", data_schema=_global_schema(user_input or {}), errors=errors
         )
 
     async def async_step_room(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -280,16 +308,11 @@ class RoomOptionsFlow(_TrvSteps, OptionsFlow):
         return self.async_show_menu(step_id="init", menu_options=["basic", "expert", "add_trv", "remove_trv"])
 
     async def async_step_global_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if user_input is not None:
-            options = {CONF_OUTDOOR_SENSOR: user_input[CONF_OUTDOOR_SENSOR]} if user_input.get(CONF_OUTDOOR_SENSOR) else {}
-            return self.async_create_entry(data=options)
-        current = self.config_entry.options.get(CONF_OUTDOOR_SENSOR)
-        return self.async_show_form(
-            step_id="global_settings",
-            data_schema=vol.Schema(
-                {vol.Optional(CONF_OUTDOOR_SENSOR, description={"suggested_value": current}): TEMP_SENSOR}
-            ),
-        )
+        errors = _global_errors(self.hass, user_input or {})
+        if user_input is not None and not errors:
+            return self.async_create_entry(data=_global_options(user_input))
+        current = self._options if user_input is None else user_input
+        return self.async_show_form(step_id="global_settings", data_schema=_global_schema(current), errors=errors)
 
     # ---------------------------------------------------------------- basic
 

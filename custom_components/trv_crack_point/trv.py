@@ -37,6 +37,8 @@ from .const import (
     CONF_OPEN_SPAN,
     CONF_OPENING,
     CONF_RANGE,
+    CONF_RANGE_GAIN_K,
+    CONF_RANGE_MAX,
     CONF_RECAL_DELAY_S,
     CONF_RESTING_OVERRIDE,
     CONF_RETRY_MIN,
@@ -89,6 +91,7 @@ from .core.mapping import (
     valve_pair,
 )
 from .core.onboard import OnboardReading
+from .core.valverange import KEPT, NO_GAIN, STARTED, RangeSettings, ValveRange
 
 if TYPE_CHECKING:
     from .room import RoomController
@@ -97,6 +100,7 @@ _LOGGER = logging.getLogger(__name__)
 
 AUTO_RETRY_NO_FLOW_S = 24 * 3600
 AUTO_RETRY_ABORTED_S = 3600
+RANGE_WARM_K = 2.0  # onboard at least this far above the room: the radiator really gets hot water
 
 
 def _float(state: State | None, attribute: str | None = None) -> float | None:
@@ -146,6 +150,7 @@ class TrvController:
         self.stepper = CalmStepper()
         self.moves = MoveCounter()
         self.exercise = ExercisePlanner()
+        self.range = ValveRange()
         self.write_gate = WriteGate(retry_interval_s=self.opt(CONF_RETRY_MIN) * 60)
         self.learning_on = True
 
@@ -219,8 +224,13 @@ class TrvController:
         )
 
     @property
+    def valve_range(self) -> int:
+        """How far this TRV opens above its crack point: learned, set by hand, or the room's setting."""
+        return self.range.current(int(self.opt(CONF_OPEN_SPAN)))
+
+    @property
     def band(self) -> Band:
-        return Band(self.learner.crack, int(self.opt(CONF_CLOSED_OFFSET)), int(self.opt(CONF_OPEN_SPAN)))
+        return Band(self.learner.crack, int(self.opt(CONF_CLOSED_OFFSET)), self.valve_range)
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -232,6 +242,7 @@ class TrvController:
             self.stepper = CalmStepper.from_dict(stored.get("stepper"))
             self.moves = MoveCounter.from_dict(stored.get("moves"))
             self.exercise = ExercisePlanner.from_dict(stored.get("exercise"))
+            self.range = ValveRange.from_dict(stored.get("range"))
             self.learning_on = bool(stored.get("learning_on", True))
             self.auto_retry_at = stored.get("auto_retry_at")
             sp = stored.get("sent_setpoint")
@@ -293,6 +304,24 @@ class TrvController:
         self.learning_on = on
         if not on and self.calibration is not None and self.calibration.active:
             self._end_calibration_now("cancelled")
+        self._save()
+        self.evaluate(observe=False)
+
+    @callback
+    def set_range_manual(self, value: int) -> None:
+        """A range set by hand is used exactly and turns automatic widening off."""
+        self.range.set_manual(value)
+        self._log(f"valve range set to {int(value)} %; automatic valve range off")
+        self._range_changed()
+
+    @callback
+    def set_auto_range(self, on: bool) -> None:
+        self.range.set_auto(on)
+        self._range_changed()
+
+    def _range_changed(self) -> None:
+        self.stepper.index = None  # follow the new band right away
+        self.room.heat_output_changed()
         self._save()
         self.evaluate(observe=False)
 
@@ -472,6 +501,7 @@ class TrvController:
             float(self.opt(CONF_LIMIT_STEP_MIN)) * 60,
             self.mapped,
             band.closed,
+            band.move_step,
         )
         applied = apply_cap(self.mapped, cap)
         limiting = self.limiter.is_limiting(self.mapped)
@@ -485,6 +515,9 @@ class TrvController:
                 if limiting
                 else f"limiting released: onboard {raw_text}"
             )
+        if observe and self._range_tick(now, demand, raw, band, limiting):
+            self.evaluate(observe=False)
+            return
         if self.applied >= band.full:
             self.exercise.at_top(now)
 
@@ -520,6 +553,44 @@ class TrvController:
             self._save()
         self._write(self.applied, now, move_cause)
         self.notify()
+
+    def _range_tick(self, now: float, demand: float, raw: float | None, band: Band, limiting: bool) -> bool:
+        """Widen the valve range by trial at full demand; True when the band in use changed."""
+        room = self.room.room_temperature
+        eligible = (
+            demand >= 100.0
+            and self.room.heating
+            and self.learner.calibrated
+            and self.trv_available
+            and not limiting
+            and self.applied == band.full
+            and raw is not None
+            and room is not None
+            and raw - room >= RANGE_WARM_K
+            and self._heat_source_on() is not False
+        )
+        settings = RangeSettings(
+            hold_time_s=float(self.opt(CONF_HOLD_MIN)) * 60,
+            gain_k=float(self.opt(CONF_RANGE_GAIN_K)),
+            max_span=min(int(self.opt(CONF_RANGE_MAX)), 100 - self.learner.crack),
+        )
+        before = band.open_span
+        event = self.range.tick(now, raw, eligible, int(self.opt(CONF_OPEN_SPAN)), settings)
+        if event is None:
+            return False
+        if event == STARTED:
+            self.stepper.index = self.valve_range
+            self.stepper.last_move_at = now
+            self._log(f"valve range: trying {self.valve_range} % instead of {before} %")
+        elif event == KEPT:
+            self._log(f"valve range widened to {self.valve_range} %: the radiator got warmer")
+            self.room.heat_output_changed()
+        elif event == NO_GAIN:
+            self._log(f"valve range stays {self.valve_range} %: opening further gave no more heat")
+        else:
+            self._log(f"valve range trial stopped: back to {self.valve_range} %")
+        self._save()
+        return self.valve_range != before
 
     def _finish_calibration(self, outcome) -> None:
         assert self.calibration is not None
@@ -777,6 +848,9 @@ class TrvController:
             "next_automatic_calibration": ts(self.auto_retry_at) if not self.learner.calibrated else None,
             "calibration_opening": self.calibration.opening if self.calibration else None,
             "mapped_opening": self.mapped,
+            "valve_range": self.valve_range,
+            "valve_range_trial": self.range.trial is not None,
+            "next_valve_range_trial": ts(self.range.next_trial_at),
             "cap": self.limiter.cap,
             "valve_moves": self.moves.summary(dt_util.now().date().isoformat()),
             "last_full_stroke": ts(self.exercise.last_stroke_at),
@@ -788,6 +862,7 @@ class TrvController:
         return {
             "trv": self.name,
             "crack": self.learner.crack,
+            "range": self.valve_range,
             "mapped": self.mapped,
             "applied": self.applied,
             "onboard": None if self.reading.raw is None else round(self.reading.raw, 1),
@@ -805,6 +880,7 @@ class TrvController:
             "stepper": self.stepper.to_dict(),
             "moves": self.moves.to_dict(),
             "exercise": self.exercise.to_dict(),
+            "range": self.range.to_dict(),
             "learning_on": self.learning_on,
             "auto_retry_at": self.auto_retry_at,
             "sent_setpoint": self._sent_setpoint,

@@ -1,9 +1,9 @@
-"""Per-TRV numbers: crack point and onboard temperature limit."""
+"""Per-TRV numbers: crack point, valve range and onboard temperature limit."""
 
 from __future__ import annotations
 
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
-from homeassistant.const import PERCENTAGE, UnitOfTemperature
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -16,7 +16,7 @@ async def async_setup_entry(
 ) -> None:
     entities: list[NumberEntity] = []
     for trv in entry.runtime_data.trvs.values():
-        entities += [CrackPointNumber(trv), OnboardLimitNumber(trv)]
+        entities += [CrackPointNumber(trv), ValveRangeNumber(trv), OnboardLimitNumber(trv)]
     async_add_entities(entities)
 
 
@@ -36,6 +36,27 @@ class CrackPointNumber(TrvEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         self.controller.set_crack_manual(int(round(value)))
+
+
+class ValveRangeNumber(TrvEntity, NumberEntity):
+    """How far the TRV opens above its crack point. Setting it turns automatic widening off."""
+
+    _attr_native_min_value = 0
+    _attr_native_max_value = 60
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, controller) -> None:
+        super().__init__(controller, "valve_range")
+
+    @property
+    def native_value(self) -> int:
+        return self.controller.valve_range
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.controller.set_range_manual(int(round(value)))
 
 
 class OnboardLimitNumber(TrvEntity, NumberEntity):

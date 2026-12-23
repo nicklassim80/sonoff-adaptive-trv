@@ -151,6 +151,17 @@ class CycleTracker:
 @dataclass
 class PreheatModel:
     cycles: list[Cycle] = field(default_factory=list)
+    output_changed_at: float | None = None  # a valve range widened: earlier cycles heated slower
+
+    @property
+    def used(self) -> list[Cycle]:
+        """Cycles since the heat output last changed; the older ones until there is a newer one."""
+        if self.output_changed_at is None:
+            return self.cycles
+        return [c for c in self.cycles if c.at > self.output_changed_at] or self.cycles
+
+    def output_changed(self, now: float) -> None:
+        self.output_changed_at = now
 
     def add(self, cycle: Cycle, now: float, settings: PreheatSettings) -> None:
         self.cycles.append(cycle)
@@ -162,10 +173,11 @@ class PreheatModel:
 
     def reset(self) -> None:
         self.cycles = []
+        self.output_changed_at = None
 
     def fit(self, settings: PreheatSettings) -> tuple[float, float] | None:
         """(a, b) of slope = a - b * (room - outdoor), or None when not usable."""
-        pts = [(c.room - c.outdoor, c.slope) for c in self.cycles if c.outdoor is not None]
+        pts = [(c.room - c.outdoor, c.slope) for c in self.used if c.outdoor is not None]
         if len(pts) < settings.fit_min_cycles:
             return None
         xs = [x for x, _ in pts]
@@ -188,15 +200,15 @@ class PreheatModel:
             if ab is not None:
                 a, b = ab
                 return max(settings.min_slope_k_per_h, a - b * (room - outdoor)), "fit"
-        if self.cycles:
-            mean = sum(c.slope for c in self.cycles) / len(self.cycles)
+        if self.used:
+            mean = sum(c.slope for c in self.used) / len(self.used)
             return max(settings.min_slope_k_per_h, mean), "mean"
         return settings.default_slope_k_per_h, "default"
 
     def dead_min(self, settings: PreheatSettings) -> float:
-        if not self.cycles:
+        if not self.used:
             return settings.default_dead_min
-        return sum(c.dead_min for c in self.cycles) / len(self.cycles)
+        return sum(c.dead_min for c in self.used) / len(self.used)
 
     def anticipation_min(
         self, room: float, target: float, outdoor: float | None, settings: PreheatSettings
@@ -209,11 +221,12 @@ class PreheatModel:
         return max(settings.min_anticipation_min, min(settings.max_anticipation_min, minutes))
 
     def to_dict(self) -> dict[str, Any]:
-        return {"cycles": [asdict(c) for c in self.cycles]}
+        return {"cycles": [asdict(c) for c in self.cycles], "output_changed_at": self.output_changed_at}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "PreheatModel":
-        return cls([Cycle(**c) for c in (data or {}).get("cycles", [])])
+        data = data or {}
+        return cls([Cycle(**c) for c in data.get("cycles", [])], data.get("output_changed_at"))
 
 
 @dataclass

@@ -212,8 +212,9 @@ async def test_global_settings_once(hass: HomeAssistant):
 
 
 async def test_room_uses_global_outdoor_or_not(hass: HomeAssistant, freezer):
-    from .helpers import B, OUTDOOR, set_outdoor, tick
+    from .helpers import B, OUTDOOR, early_morning, tick
 
+    early_morning(hass, freezer)
     living = await setup_room(hass, outdoor=4.0)
     bedroom = await setup_room(hass, (B,), name="Bedroom", use_outdoor=False)
     await tick(hass, freezer, 5)

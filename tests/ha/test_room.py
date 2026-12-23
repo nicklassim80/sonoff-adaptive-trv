@@ -14,6 +14,7 @@ from .helpers import (
     B,
     C,
     CLIMATE,
+    early_morning,
     fix_demand,
     follow_climate,
     follow_writes,
@@ -145,6 +146,7 @@ async def test_room_sensor_unavailable(hass: HomeAssistant, freezer):
 
 async def test_outdoor_sensor_unavailable(hass: HomeAssistant, freezer):
     """Scenarios: Outdoor sensor offline; Colder outside."""
+    early_morning(hass, freezer)
     entry = await setup_room(hass, outdoor=5.0)
     room = entry.runtime_data
     follow_writes(hass)

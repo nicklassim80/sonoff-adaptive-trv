@@ -2,10 +2,10 @@
   "config": {
     "step": {
       "user": {
-        "title": "TRV Crack Point",
+        "title": "Sonoff Adaptive TRV",
         "menu_options": {
           "room": "Add a room",
-          "global_settings": "Global settings (outdoor sensor)"
+          "global_settings": "Global settings (outdoor sensor and weather)"
         }
       },
       "room": {
@@ -26,10 +26,12 @@
         "title": "Global settings",
         "description": "Settings shared by all rooms.",
         "data": {
-          "outdoor_sensor": "Outdoor temperature sensor"
+          "outdoor_sensor": "Outdoor temperature sensor",
+          "weather_entity": "Weather"
         },
         "data_description": {
-          "outdoor_sensor": "Optional. Rooms can use it to react to the weather and preheat on time. Valve exercise always uses it (only below 10 °C outside)."
+          "outdoor_sensor": "Optional. Rooms can use it to react to the weather and preheat on time. Valve exercise uses it too (only below 10 °C outside).",
+          "weather_entity": "Optional: a weather entity with an hourly forecast. Rooms take the next 2 hours into account, and use its current temperature when there is no outdoor sensor reading."
         }
       },
       "trv": {
@@ -54,7 +56,8 @@
       "in_other_room": "{trv} already belongs to room {room}. Remove it there first.",
       "already_in_room": "This TRV is already in this room.",
       "opening_disabled": "The valve opening degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
-      "closing_disabled": "The valve closing degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first."
+      "closing_disabled": "The valve closing degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
+      "no_hourly_forecast": "This weather entity has no hourly forecast. Pick another one."
     },
     "create_entry": {
       "created": "The room thermostat is **{thermostat}**.\n\n- In Zigbee2MQTT keep each TRV's temperature sensor on **internal** and its calibration at 0.\n- The TRVs' own setpoints are taken over: they show the room target, and turning a TRV's knob sets the room target.\n- Point any scheduler (HACS Scheduler or a schedule helper) at the room thermostat, then pick it in the room's basic settings."
@@ -118,12 +121,16 @@
             "data": {
               "closed_offset": "Closed position below crack point",
               "open_span": "Fully open above crack point",
+              "range_max": "Maximum valve range",
+              "range_gain": "Valve range gain",
               "hysteresis": "Step hysteresis",
               "min_move_minutes": "Minimum time between moves"
             },
             "data_description": {
               "closed_offset": "Opening used for 'closed': crack point minus this.",
-              "open_span": "Top of the band: crack point plus this.",
+              "open_span": "Top of the band: crack point plus this. Each TRV starts here and widens by itself when it needs more.",
+              "range_max": "The automatic valve range never opens further above the crack point than this.",
+              "range_gain": "A wider range is kept when the onboard temperature rises at least this much within the hold time.",
               "hysteresis": "How far the demand must pass a step boundary before the valve moves.",
               "min_move_minutes": "A demand-driven valve move waits at least this long after the last one. Saves battery."
             }
@@ -175,6 +182,7 @@
               "kp": "Proportional gain (Kp)",
               "ki": "Integral gain (Ki)",
               "ko": "Outdoor gain (Ko)",
+              "forecast_hours": "Forecast hours",
               "fallback_demand": "Fallback demand",
               "frost_temperature": "Frost temperature"
             },
@@ -184,6 +192,7 @@
               "kp": "Demand per kelvin below target.",
               "ki": "How fast a lasting offset is corrected.",
               "ko": "Extra demand per kelvin of target minus outdoor temperature.",
+              "forecast_hours": "How far ahead the weather forecast counts, for regulation and preheating. 0 = only the temperature now.",
               "fallback_demand": "Demand used when the room sensor is gone, and for frost protection.",
               "frost_temperature": "In off mode the room still heats below this."
             }
@@ -271,10 +280,12 @@
         "title": "Global settings",
         "description": "Settings shared by all rooms.",
         "data": {
-          "outdoor_sensor": "Outdoor temperature sensor"
+          "outdoor_sensor": "Outdoor temperature sensor",
+          "weather_entity": "Weather"
         },
         "data_description": {
-          "outdoor_sensor": "Optional. Rooms can use it to react to the weather and preheat on time. Valve exercise always uses it (only below 10 °C outside)."
+          "outdoor_sensor": "Optional. Rooms can use it to react to the weather and preheat on time. Valve exercise uses it too (only below 10 °C outside).",
+          "weather_entity": "Optional: a weather entity with an hourly forecast. Rooms take the next 2 hours into account, and use its current temperature when there is no outdoor sensor reading."
         }
       }
     },
@@ -283,7 +294,8 @@
       "in_other_room": "{trv} already belongs to room {room}. Remove it there first.",
       "already_in_room": "This TRV is already in this room.",
       "opening_disabled": "The valve opening degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
-      "closing_disabled": "The valve closing degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first."
+      "closing_disabled": "The valve closing degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
+      "no_hourly_forecast": "This weather entity has no hourly forecast. Pick another one."
     },
     "abort": {
       "no_trvs": "This room has no TRVs."
@@ -319,6 +331,9 @@
       },
       "onboard_limit": {
         "name": "Onboard temperature limit"
+      },
+      "valve_range": {
+        "name": "Valve range"
       }
     },
     "sensor": {
@@ -361,6 +376,9 @@
       },
       "preheating": {
         "name": "Preheating"
+      },
+      "auto_range": {
+        "name": "Automatic valve range"
       }
     },
     "button": {
@@ -387,7 +405,7 @@
     },
     "vtherm_mode_removed": {
       "title": "{name}: Versatile Thermostat mode removed",
-      "description": "This entry was made by the earlier Versatile Thermostat version, which is no longer supported. Its crack point was **{crack}**.\n\n1. Delete this entry.\n2. In Versatile Thermostat, remove the valve demand entity from this TRV's underlying.\n3. Add the TRV to a room of TRV Crack Point and enter crack point {crack}."
+      "description": "This entry was made by the earlier Versatile Thermostat version, which is no longer supported. Its crack point was **{crack}**.\n\n1. Delete this entry.\n2. In Versatile Thermostat, remove the valve demand entity from this TRV's underlying.\n3. Add the TRV to a room of Sonoff Adaptive TRV and enter crack point {crack}."
     }
   }
 }

@@ -29,6 +29,11 @@ class Band:
     def full(self) -> int:
         return _clamp(self.crack + self.open_span, 0, 100)
 
+    @property
+    def move_step(self) -> int:
+        """Largest single move: a third of the openings, so a wide band takes as many moves as a narrow one."""
+        return max(1, (self.full - self.crack_clamped + 1) // 3)
+
 
 def map_demand(demand: float | None, band: Band) -> int:
     """Map VTherm demand (0-100 %) to a whole-percent valve opening.
@@ -130,7 +135,7 @@ def _opening(index: int, band: Band) -> int:
 
 @dataclass
 class CalmStepper:
-    """Moves a TRV one band step at a time, with hysteresis and a minimum time between moves.
+    """Moves a TRV by at most a third of its band at a time, with hysteresis and a minimum time between moves.
 
     The position is kept as a band index, so a crack point change moves the opening with it.
     """
@@ -164,18 +169,16 @@ class CalmStepper:
             return _opening(self.index, band)
         d = 0.0 if demand is None else float(demand)
         width = 100.0 / (span + 1)
+        # Narrow steps get more hysteresis, so a wide band rests as long as the default 3-step band.
+        hysteresis += max(0.0, 100.0 / 3 - width) / 2
         if wanted > self.index:
             upper = 0.0 if self.index < 0 else (self.index + 1) * width
-            if d > upper + hysteresis:
-                self.index += 1
+            if d > upper + hysteresis or d >= 100.0:
+                self.index = min(wanted, self.index + band.move_step)
                 self.last_move_at = now
         else:
-            if self.index == 0:
-                ok = d <= 0
-            else:
-                ok = d < self.index * width - hysteresis
-            if ok:
-                self.index -= 1
+            if d <= 0 or (self.index > 0 and d < self.index * width - hysteresis):
+                self.index = max(wanted, self.index - band.move_step)
                 self.last_move_at = now
         return _opening(self.index, band)
 

@@ -76,6 +76,8 @@ week at 2 °C. Same assumed physics as above, so the numbers show behaviour, not
 
 ```powershell
 .venv\Scripts\python sim\room_sim.py          # defaults, plot in sim/out/room_defaults.png
+.venv\Scripts\python sim\room_sim.py --ranges    # valves that need 2, 6 and 12 %
+.venv\Scripts\python sim\room_sim.py --forecast  # with a 0, 2 and 6 h forecast
 .venv\Scripts\python sim\room_sim.py --tune   # grid over Kp, Ki, Ko and the default slope
 ```
 
@@ -84,10 +86,15 @@ minimum 30 min between moves, default slope 1.0 °C/h):
 
 | Target (task 2.4) | Result |
 |---|---|
-| Room within ±0.3 K of target, no lasting offset | RMS 0.33 K (daytime, from day 2), mean offset +0.07 K |
-| Preheats reach comfort within ±10 min after one week | 16 of 21 mornings; the misses are the first days of a sudden colder week (up to 29 min late) before the outdoor fit has cold cycles |
+| Room within ±0.3 K of target, no lasting offset | RMS 0.33 K (daytime, from day 2), mean offset +0.08 K |
+| Preheats reach comfort within ±10 min after one week | 18 of 21 mornings, worst 15 min |
 | Onboard temperature ≤ limit + 1 K | at most limit + 0.6 K |
-| ≤ about 12 valve moves per TRV per day, steady weather | 10 (large radiator) and 13 (small radiator) |
+| ≤ about 12 valve moves per TRV per day, steady weather | 9 (large radiator) and 12 (small radiator) |
+
+These figures are from 2026-12-23. The simulator used to cancel and restart a running preheat every
+minute, because it saw the preheat target as different from the schedule (the integration itself
+does not do this). Fixing that changed 16 to 18 mornings and 10/13 to 9/12 moves. The grid search
+and the finding below were made before the fix and have not been repeated.
 
 The grid search (Kp 20–50, Ki 5–20, Ko 0.5–2) moved the room RMS only between 0.30 and 0.36 K
 and the moves between 10 and 14 per day. The defaults are among the best and were kept. A default
@@ -99,6 +106,33 @@ arrived about 30 minutes early every morning. The room already rises 0.2 K durin
 and regulation takes over 0.2 K below target, so both were counted twice. The anticipation is now
 dead time + (target − 0.2 − room − 0.2) ÷ slope + margin, which brought 16 of 21 mornings within
 ±10 min (was 1 of 21).
+
+## Valve range and forecast (2026-12-23)
+
+Same room, with valves that need 2, 6 or 12 % above the crack point for full flow:
+
+| Valve needs | Range | Room RMS / offset | Preheats within ±10 min | Moves/day |
+|---|---|---|---|---|
+| 2 % | fixed 2 % or automatic (no trials) | 0.33 K / +0.08 K | 18 of 21 | 9 and 12 |
+| 6 % | fixed 2 % | 0.28 K / −0.06 K | 0 of 21 (up to 116 min off) | 8 and 8 |
+| 6 % | automatic: 5 and 4 % after 15 days | 0.40 K / +0.08 K | 10 of 21 | 9 and 14 |
+| 12 % | fixed 2 % | 0.81 K / −0.48 K | 2 of 21, 14 never reached | 8 and 8 |
+| 12 % | automatic: 10 and 8 % after 16 days | 0.37 K / +0.01 K | 8 of 21, the last 6 within 10 min | 7 and 8 |
+
+Widening only happens at full demand, so it takes a cold spell or several preheats. It stops once
+the room no longer needs more. While the range grows, preheats are unreliable. Setting a known range
+by hand avoids that.
+
+Forecast, in the calm weeks above and in 5 runs with random fronts (−8 to 10 °C):
+
+| Forecast | Calm: RMS, preheats within ±10 min | Fronts: RMS, preheats within ±10 min, mean error |
+|---|---|---|
+| off | 0.33 K, 18 of 21 | 0.35 K, 71 of 105, 8.5 min |
+| 2 h | 0.34 K, 12 of 21 | 0.35 K, 74 of 105, 8.6 min |
+| 6 h | 0.34 K, 10 of 21 | 0.37 K, 59 of 105, 10.4 min |
+
+So the 2-hour forecast made no clear difference here, and 6 hours was worse. The outdoor gain is
+small (1 % demand per K), and this forecast is perfect, which a real one is not.
 
 ## Ground truth still to check on a real TRVZB (task 1.1)
 

@@ -1,4 +1,4 @@
-"""Constants for TRV Crack Point (standalone room thermostat for Sonoff TRVZB valves)."""
+"""Constants for Sonoff Adaptive TRV (standalone room thermostat for Sonoff TRVZB valves)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ CONF_NAME: Final = "name"
 # ---------------------------------------------------------------- basic settings (options)
 CONF_ROOM_SENSOR: Final = "room_sensor"
 CONF_OUTDOOR_SENSOR: Final = "outdoor_sensor"  # global settings entry
+CONF_WEATHER: Final = "weather_entity"  # global settings entry
 CONF_USE_OUTDOOR: Final = "use_outdoor"  # per room: regulate and preheat with the outdoor sensor
 CONF_KIND: Final = "kind"
 KIND_GLOBAL: Final = "global"  # the one global settings entry (data[CONF_KIND])
@@ -39,6 +40,8 @@ CONF_SENSOR_SELECT: Final = "sensor_select_entity"
 # Valve band
 CONF_CLOSED_OFFSET: Final = "closed_offset"
 CONF_OPEN_SPAN: Final = "open_span"
+CONF_RANGE_MAX: Final = "range_max"
+CONF_RANGE_GAIN_K: Final = "range_gain"
 CONF_HYSTERESIS: Final = "hysteresis"
 CONF_MIN_MOVE_MIN: Final = "min_move_minutes"
 # Learning
@@ -63,6 +66,7 @@ CONF_DEADBAND_K: Final = "deadband"
 CONF_KP: Final = "kp"
 CONF_KI: Final = "ki"
 CONF_KO: Final = "ko"
+CONF_FORECAST_H: Final = "forecast_hours"
 CONF_FALLBACK_DEMAND: Final = "fallback_demand"
 CONF_FROST_C: Final = "frost_temperature"
 # Preheat
@@ -105,6 +109,8 @@ EXPERT_SECTIONS: Final[dict[str, dict]] = {
     "valve_band": {
         CONF_CLOSED_OFFSET: 1,
         CONF_OPEN_SPAN: 2,
+        CONF_RANGE_MAX: 30,
+        CONF_RANGE_GAIN_K: 0.3,
         CONF_HYSTERESIS: 10.0,
         CONF_MIN_MOVE_MIN: 30,
     },
@@ -129,6 +135,7 @@ EXPERT_SECTIONS: Final[dict[str, dict]] = {
         CONF_KP: 35.0,
         CONF_KI: 10.0,
         CONF_KO: 1.0,
+        CONF_FORECAST_H: 2,
         CONF_FALLBACK_DEMAND: 30.0,
         CONF_FROST_C: 7.0,
     },
@@ -174,6 +181,8 @@ ISSUE_VTHERM_REMOVED: Final = "vtherm_mode_removed"
 EVENT_CRACK_CHANGED: Final = f"{DOMAIN}_crack_point_changed"
 TICK_SECONDS: Final = 60
 STORAGE_VERSION: Final = 1
+FORECAST_REFRESH_S: Final = 30 * 60
+FORECAST_RETRY_S: Final = 5 * 60
 ROOM_SENSOR_HOLD_S: Final = 30 * 60
 KNOB_DEBOUNCE_S: Final = 10.0
 EXERCISE_STAGGER_S: Final = 120.0

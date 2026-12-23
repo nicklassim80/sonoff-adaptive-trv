@@ -6,7 +6,7 @@ Entity naming follows Zigbee2MQTT's MQTT discovery: unique_id "<ieee>_<property>
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -222,6 +222,15 @@ async def tick(hass: HomeAssistant, freezer, minutes: float = 1) -> None:
         freezer.tick(timedelta(minutes=rest))
         async_fire_time_changed(hass, dt_util.utcnow())
         await hass.async_block_till_done()
+
+
+def early_morning(hass: HomeAssistant, freezer) -> None:
+    """05:00 local: before the 09:00 valve exercise, whatever time the tests really run.
+
+    With a cold outdoor sensor the exercise would start and wait on the frozen clock forever.
+    """
+    zone = dt_util.get_time_zone(hass.config.time_zone)
+    freezer.move_to(dt_util.as_utc(datetime(2027, 3, 5, 5, 0, tzinfo=zone)))
 
 
 def pairs(calls) -> list[tuple[str, float]]:

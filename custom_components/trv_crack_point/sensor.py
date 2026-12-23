@@ -100,7 +100,7 @@ class CyclesSensor(RoomEntity, SensorEntity):
 
     @property
     def native_value(self) -> int:
-        return len(self.room.model.cycles)
+        return len(self.room.model.used)
 
 
 class OnboardTemperatureSensor(TrvEntity, SensorEntity):

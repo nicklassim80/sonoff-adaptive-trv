@@ -1,4 +1,4 @@
-"""Switches: per-TRV learning, per-room preheating."""
+"""Switches: per-TRV learning and automatic valve range, per-room preheating."""
 
 from __future__ import annotations
 
@@ -17,7 +17,10 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: RoomConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     room = entry.runtime_data
-    async_add_entities([PreheatingSwitch(room), *(LearningSwitch(t) for t in room.trvs.values())])
+    entities: list[SwitchEntity] = [PreheatingSwitch(room)]
+    for trv in room.trvs.values():
+        entities += [LearningSwitch(trv), AutoRangeSwitch(trv)]
+    async_add_entities(entities)
 
 
 class PreheatingSwitch(RoomEntity, SwitchEntity):
@@ -52,3 +55,20 @@ class LearningSwitch(TrvEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         self.controller.set_learning(False)
+
+
+class AutoRangeSwitch(TrvEntity, SwitchEntity):
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, controller) -> None:
+        super().__init__(controller, "auto_range")
+
+    @property
+    def is_on(self) -> bool:
+        return self.controller.range.auto
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        self.controller.set_auto_range(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        self.controller.set_auto_range(False)

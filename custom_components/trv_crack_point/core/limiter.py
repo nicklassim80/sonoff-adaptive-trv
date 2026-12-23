@@ -1,8 +1,8 @@
 """Onboard temperature limit: a slow ratchet on the valve opening (pure).
 
-applied = min(mapped, cap). At or above the limit the cap drops by 1 per step interval (the
+applied = min(mapped, cap). At or above the limit the cap drops by one step (1 %, more for a wide valve range) per interval (the
 first drop is immediate), never below the closed position. At or below limit - margin the cap
-rises by 1 per step interval (the first rise one interval after entering that zone) until it no
+rises by one step per interval (the first rise one interval after entering that zone) until it no
 longer limits. In between, and when the raw temperature is unknown, the cap is frozen.
 """
 
@@ -27,6 +27,7 @@ class Limiter:
         step_interval_s: float,
         mapped: int,
         closed: int,
+        step: int = 1,
     ) -> int | None:
         """Advance the ratchet for the current time and temperature; return the cap."""
         if raw is None:
@@ -41,7 +42,7 @@ class Limiter:
                 self.cap = closed
                 return self.cap
             if self.last_step_at is None or now - self.last_step_at >= step_interval_s:
-                self.cap = max(closed, current - 1)
+                self.cap = max(closed, current - step)
                 self.last_step_at = now
             return self.cap
 
@@ -55,7 +56,7 @@ class Limiter:
             if self.last_step_at is not None:
                 since = max(since, self.last_step_at)
             if now - since >= step_interval_s:
-                new_cap = self.cap + 1
+                new_cap = self.cap + step
                 self.last_step_at = now
                 self.cap = None if new_cap >= mapped else new_cap
             return self.cap

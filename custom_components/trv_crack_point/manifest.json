@@ -1,12 +1,13 @@
 {
   "domain": "trv_crack_point",
-  "name": "TRV Crack Point",
+  "name": "Sonoff Adaptive TRV",
   "codeowners": [],
   "config_flow": true,
+  "after_dependencies": ["weather"],
   "dependencies": [],
   "documentation": "https://github.com/",
   "integration_type": "helper",
   "iot_class": "calculated",
   "requirements": [],
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

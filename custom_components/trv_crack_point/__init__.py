@@ -1,4 +1,4 @@
-"""TRV Crack Point: a standalone room thermostat for Sonoff TRVZB valves on their crack point band."""
+"""Sonoff Adaptive TRV: a standalone room thermostat for Sonoff TRVZB valves on their crack point band."""
 
 from __future__ import annotations
 

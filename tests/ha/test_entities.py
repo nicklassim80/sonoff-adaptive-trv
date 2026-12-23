@@ -19,11 +19,11 @@ async def test_room_and_trv_devices(hass: HomeAssistant):
     for e in ours:
         by_device.setdefault(e.device_id, []).append(e.entity_id)
     sizes = sorted(len(v) for v in by_device.values())
-    assert sizes == [7, 8, 8]
+    assert sizes == [7, 10, 10]
     devices = dr.async_get(hass)
     names = sorted(devices.async_get(d).name for d in by_device)
     assert names == ["Living room", "Living room left crack point", "Living room right crack point"]
-    for key in ("crack_point", "onboard_temperature_limit"):
+    for key in ("crack_point", "onboard_temperature_limit", "valve_range"):
         assert hass.states.get(A.ours("number", key)) is not None
     for key in ("onboard_temperature", "applied_opening", "learning_status"):
         assert hass.states.get(A.ours("sensor", key)) is not None
