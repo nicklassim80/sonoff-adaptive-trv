@@ -253,6 +253,16 @@ python -m venv .venv-ha; .venv-ha\Scripts\pip install pytest-homeassistant-custo
 The plan for this integration is kept with [OpenSpec](https://github.com/Fission-AI/OpenSpec)
 under `openspec/`.
 
+## Credits
+
+- **[Versatile Thermostat](https://github.com/jmcollin78/versatile_thermostat)** by Jean-Marc
+  Collin. This project began as an add-on for it, and its direct valve control of
+  TRVs is what inspired the valve control here.
+- **[Intelligent Heating Pilot](https://github.com/RastaChaum/Intelligent-Heating-Pilot)** by
+  RastaChaum. Learning the dead time and heating slope to preheat on time follows its approach.
+
+This is a separate implementation. It is not affiliated with or endorsed by either project, or by Sonoff.
+
 ## License
 
 [MIT](LICENSE)
