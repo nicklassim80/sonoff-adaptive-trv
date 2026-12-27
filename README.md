@@ -27,7 +27,8 @@ about ±1 % over time. For each room, this integration:
 
 ## Install
 
-**HACS (custom repository):** in HACS → ⋮ → Custom repositories, add this repository's Git URL
+**HACS (custom repository):** in HACS → ⋮ → Custom repositories, add
+`https://github.com/nicklassim80/sonoff-adaptive-trv`
 with type *Integration*, install **Sonoff Adaptive TRV**, and restart Home Assistant.
 
 **Manual:** copy `custom_components/trv_crack_point/` to `/config/custom_components/` on the Home

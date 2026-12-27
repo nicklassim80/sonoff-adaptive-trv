@@ -4,12 +4,15 @@
   "after_dependencies": [
     "weather"
   ],
-  "codeowners": [],
+  "codeowners": [
+    "@nicklassim80"
+  ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/",
+  "documentation": "https://github.com/nicklassim80/sonoff-adaptive-trv",
   "integration_type": "helper",
   "iot_class": "calculated",
+  "issue_tracker": "https://github.com/nicklassim80/sonoff-adaptive-trv/issues",
   "requirements": [],
   "version": "0.3.0"
 }
