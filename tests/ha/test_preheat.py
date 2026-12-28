@@ -6,7 +6,7 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_capture_events
 
-from .helpers import CLIMATE, follow_writes, set_room, setup_room, tick
+from .helpers import CLIMATE, add_global, follow_writes, set_room, setup_room, tick
 
 SCHEDULE = "switch.schedule_living_room"
 HELPER = "schedule.living_room"
@@ -52,7 +52,9 @@ def scheduler_service(hass, runs: bool = True) -> list:
 
 async def room_with_schedule(hass, freezer, schedulers=(SCHEDULE,), slope=36 / 35, **kw):
     entry = await setup_room(hass, room=20.0, **kw)
-    hass.config_entries.async_update_entry(entry, options={**entry.options, "schedulers": list(schedulers), "default_slope": slope})
+    glob = add_global(hass, None)
+    hass.config_entries.async_update_entry(glob, options={**glob.options, "default_slope": slope})
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "schedulers": list(schedulers)})
     await hass.async_block_till_done()
     room = entry.runtime_data
     room.set_preset("eco")

@@ -17,14 +17,13 @@ from .const import (
     CONF_TRVS,
     CONF_USE_OUTDOOR,
     CONFIG_VERSION,
-    DEFAULT_OPTIONS,
     DOMAIN,
     ISSUE_VTHERM_REMOVED,
     KIND_GLOBAL,
     PLATFORMS,
     STORAGE_VERSION,
 )
-from .room import RoomController, trv_key
+from .room import RoomController, room_options, trv_key
 
 type RoomConfigEntry = ConfigEntry[RoomController | None]
 
@@ -72,7 +71,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: RoomConfigEntry) -> Non
 
 
 async def _async_global_updated(hass: HomeAssistant, entry: RoomConfigEntry) -> None:
-    """The global outdoor sensor changed: reload every room."""
+    """The global settings changed: reload every room."""
     for room_entry in hass.config_entries.async_entries(DOMAIN):
         if room_entry.state is ConfigEntryState.LOADED and getattr(room_entry, "runtime_data", None) is not None:
             await hass.config_entries.async_reload(room_entry.entry_id)
@@ -104,10 +103,10 @@ async def _async_options_updated(hass: HomeAssistant, entry: RoomConfigEntry) ->
     room = entry.runtime_data
     if room is None:
         return
-    new = {**DEFAULT_OPTIONS, **entry.options}
+    new = room_options(hass, entry)
     changed = {k for k in new.keys() | room.options.keys() if room.options.get(k) != new.get(k)}
     trvs_live = CONF_TRVS not in changed or _limits_only(room.options.get(CONF_TRVS, []), new.get(CONF_TRVS, []))
     if changed - {CONF_TRVS} <= LIVE_KEYS and trvs_live:
-        room.apply_options(dict(entry.options))
+        room.apply_options()
         return
     await hass.config_entries.async_reload(entry.entry_id)

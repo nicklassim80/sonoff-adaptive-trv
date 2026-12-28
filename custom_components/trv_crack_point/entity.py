@@ -12,12 +12,18 @@ from .room import RoomController
 from .trv import TrvController
 
 
+def settings_url(room: RoomController) -> str:
+    """The integration's own page, where the room's settings are. Shown as a link on the device page."""
+    return f"homeassistant://config/integrations/integration/{DOMAIN}#config_entry={room.entry.entry_id}"
+
+
 def room_device(room: RoomController) -> DeviceInfo:
     return DeviceInfo(
         identifiers={(DOMAIN, room.entry.entry_id)},
         name=room.name,
         manufacturer="Sonoff Adaptive TRV",
         model="Room thermostat",
+        configuration_url=settings_url(room),
     )
 
 
@@ -63,6 +69,7 @@ class TrvEntity(QuietEntity):
             name=f"{controller.name} crack point",
             manufacturer="Sonoff Adaptive TRV",
             model="Valve band controller",
+            configuration_url=settings_url(controller.room),
             via_device=(DOMAIN, controller.room.entry.entry_id),
         )
         self._attr_device_info = info

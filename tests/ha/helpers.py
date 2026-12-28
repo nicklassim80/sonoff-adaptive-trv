@@ -14,6 +14,9 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
+from unittest.mock import patch
+
+from custom_components.trv_crack_point.trv import TrvController
 from custom_components.trv_crack_point.const import (
     CONF_CRACK,
     CONF_LIMIT,
@@ -160,8 +163,9 @@ async def setup_room(
 ) -> MockConfigEntry:
     """Add the TRVs and sensors, run the real config flow; returns the created entry.
 
-    By default every crack point is entered as 21 (calibrated), so tests of mapping, limiting and
-    regulation don't have an automatic search take over the valve.
+    By default every crack point is entered as 21 and marked calibrated, so tests of mapping, limiting
+    and regulation don't have an automatic calibration take over the valve. With calibrated=False the
+    TRVs stay as setup leaves them; `cracks` are then unchecked suggestions.
     """
     set_room(hass, room)
     if outdoor is not None:
@@ -174,7 +178,8 @@ async def setup_room(
     if use_outdoor is not None:
         data["use_outdoor"] = use_outdoor
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "room"})
+    if result["type"] == "menu":  # no global settings yet
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "room"})
     result = await hass.config_entries.flow.async_configure(result["flow_id"], data)
     for trv in trvs:
         assert result["type"] == "form" and result["step_id"] == "trv", result
@@ -182,10 +187,21 @@ async def setup_room(
         crack = (cracks or {}).get(trv, 21 if calibrated else None)
         if crack is not None:
             step[CONF_CRACK] = crack
-        result = await hass.config_entries.flow.async_configure(result["flow_id"], step)
+        finish = hass.config_entries.flow.async_configure(result["flow_id"], step)
+        if calibrated:
+            with patch.object(TrvController, "_maybe_auto_calibrate"):
+                result = await finish
+                await hass.async_block_till_done()
+        else:
+            result = await finish
     assert result["type"] == "create_entry", result
     await hass.async_block_till_done()
-    return hass.config_entries.async_get_entry(result["result"].entry_id)
+    entry = hass.config_entries.async_get_entry(result["result"].entry_id)
+    if calibrated:
+        for c in entry.runtime_data.trvs.values():
+            c.learner.recentre(c.learner.crack, c._now(), "manual")
+            c.evaluate(observe=False)
+    return entry
 
 
 def add_global(hass: HomeAssistant, sensor: str | None = OUTDOOR) -> MockConfigEntry:

@@ -1,14 +1,17 @@
 """Active calibration: step the valve up 1 % per hold until flow is seen (pure).
 
-Holds the opening at a start opening for the settle time (so a radiator cover cools), then
-judges one hold per opening, stepping up from below. The first opening with flow (rise >= flow
-threshold, or raw temperature reaching the onboard limit) becomes the crack point. Inconclusive
-or no-flow holds step up. Reaching the top opening without flow ends with no result.
+Closes the valve fully until the radiator has cooled (it stops getting colder, at most the settle
+time), then judges one hold per opening, stepping up from a start opening. The first opening with flow (rise >= flow threshold, or
+raw temperature reaching the onboard limit) becomes the crack point. Inconclusive or no-flow holds
+step up. Reaching the top opening without flow ends with no result.
+
+Flow at the start opening itself only says that the crack point is there or lower. The valve then
+closes and cools again, and a new pass starts `LOWER_STEP` further down.
 
 Two kinds:
 - a *check* around a known crack point C: from C - 2 up to C + learning range;
 - a *search* when no crack point is known (new TRV, or learning drifted to its bound): from
-  `search_start` up to `search_max` (defaults 10..40 %), so no expected value is needed.
+  `search_start` up to `search_max` (defaults 5..40 %), so no expected value is needed.
 """
 
 from __future__ import annotations
@@ -18,6 +21,11 @@ from dataclasses import dataclass
 SETTLING = "settling"
 STEPPING = "stepping"
 DONE = "done"
+
+LOWER_STEP = 5  # how much lower the next pass starts after flow at the start opening
+LOWEST_START = 1
+COOL_WINDOW_S = 20 * 60  # cooled when the temperature fell less than COOL_DROP_K in this time
+COOL_DROP_K = 0.2
 
 RESULT_FOUND = "found"
 RESULT_NO_FLOW = "no_flow"
@@ -34,7 +42,7 @@ class CalibrationSettings:
     hold_time_s: float = 30 * 60
     flow_threshold_k: float = 1.0
     learning_range: int = 3
-    search_start: int = 10
+    search_start: int = 5
     search_max: int = 40
 
 
@@ -71,11 +79,25 @@ class Calibration:
         else:
             self.start_opening = max(0, expected - 2)
             self.max_opening = min(99, expected + self.settings.learning_range)
+        self.flow_at: int | None = None  # flow seen here at the start of an earlier pass
+        self._settle(now)
+        self.outcome: CalibrationOutcome | None = None
+
+    def _settle(self, now: float) -> None:
         self.phase = SETTLING
-        self.opening = self.start_opening
+        self.opening = 0
         self.step_start = now
         self.step_start_temp: float | None = None
-        self.outcome: CalibrationOutcome | None = None
+        self._cool_from: tuple[float, float] | None = None
+
+    def _cooled(self, now: float, raw: float) -> bool:
+        if self._cool_from is None:
+            self._cool_from = (now, raw)
+        since, temp = self._cool_from
+        if now - since < COOL_WINDOW_S:
+            return False
+        self._cool_from = (now, raw)
+        return temp - raw < COOL_DROP_K
 
     @property
     def active(self) -> bool:
@@ -93,8 +115,9 @@ class Calibration:
 
         st = self.settings
         if self.phase == SETTLING:
-            if now - self.step_start >= st.settle_time_s:
+            if self._cooled(now, raw) or now - self.step_start >= st.settle_time_s:
                 self.phase = STEPPING
+                self.opening = self.start_opening
                 self.step_start = now
                 self.step_start_temp = raw
             return None
@@ -102,16 +125,26 @@ class Calibration:
         if self.step_start_temp is None:
             self.step_start_temp = raw
         if raw >= limit:
-            return self._finish(RESULT_FOUND, crack=self.opening)
+            return self._flow(now)
         if now - self.step_start < st.hold_time_s:
             return None
         if raw - self.step_start_temp >= st.flow_threshold_k:
-            return self._finish(RESULT_FOUND, crack=self.opening)
+            return self._flow(now)
         if self.opening >= self.max_opening:
             return self._finish(RESULT_NO_FLOW)
         self.opening += 1
+        if self.opening == self.flow_at:  # an earlier pass already saw flow here
+            return self._finish(RESULT_FOUND, crack=self.opening)
         self.step_start = now
         self.step_start_temp = raw
+        return None
+
+    def _flow(self, now: float) -> CalibrationOutcome | None:
+        if self.opening > self.start_opening or self.opening <= LOWEST_START:
+            return self._finish(RESULT_FOUND, crack=self.opening)
+        self.flow_at = self.opening
+        self.start_opening = max(LOWEST_START, self.opening - LOWER_STEP)
+        self._settle(now)
         return None
 
     def _finish(self, result: str, crack: int | None = None, reason: str | None = None):

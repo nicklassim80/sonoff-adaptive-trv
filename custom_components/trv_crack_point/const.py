@@ -86,7 +86,7 @@ CONF_RETRY_MIN: Final = "retry_minutes"
 CONF_RECAL_DELAY_S: Final = "recalibration_delay_seconds"
 
 DEFAULT_LIMIT: Final = 35.0
-DEFAULT_CRACK: Final = 21  # provisional crack point until the first calibration
+DEFAULT_FROST_C: Final = 7.0  # global setting
 PRESET_COMFORT: Final = "comfort"
 PRESET_ECO: Final = "eco"
 PRESET_AWAY: Final = "away"
@@ -124,7 +124,7 @@ EXPERT_SECTIONS: Final[dict[str, dict]] = {
         CONF_EVIDENCE: 3,
         CONF_COOLDOWN_H: 24,
         CONF_RANGE: 3,
-        CONF_SEARCH_START: 10,
+        CONF_SEARCH_START: 5,
         CONF_SEARCH_MAX: 40,
         CONF_LIMIT_MARGIN: 2.0,
         CONF_LIMIT_STEP_MIN: 10,
@@ -137,8 +137,14 @@ EXPERT_SECTIONS: Final[dict[str, dict]] = {
         CONF_KO: 1.0,
         CONF_FORECAST_H: 2,
         CONF_FALLBACK_DEMAND: 30.0,
-        CONF_FROST_C: 7.0,
     },
+    "writes": {
+        CONF_RETRY_MIN: 5,
+        CONF_RECAL_DELAY_S: 10,
+    },
+}
+# Fine-tuning shared by all rooms, in the global settings.
+GLOBAL_SECTIONS: Final[dict[str, dict]] = {
     "preheat": {
         CONF_DEFAULT_SLOPE: 1.0,
         CONF_DEFAULT_DEAD_MIN: 15,
@@ -153,15 +159,12 @@ EXPERT_SECTIONS: Final[dict[str, dict]] = {
         CONF_EXERCISE_OUTDOOR_C: 10.0,
         CONF_DAILY_EXERCISE: True,
     },
-    "writes": {
-        CONF_RETRY_MIN: 5,
-        CONF_RECAL_DELAY_S: 10,
-    },
 }
 # Optional expert fields (no default value; empty means "off" / "measure").
 EXPERT_OPTIONAL: Final = {"learning": [CONF_RESTING_OVERRIDE, CONF_HEAT_SOURCE]}
 EXPERT_DEFAULTS: Final[dict] = {k: v for sec in EXPERT_SECTIONS.values() for k, v in sec.items()}
-DEFAULT_OPTIONS: Final[dict] = {**BASIC_DEFAULTS, **EXPERT_DEFAULTS}
+GLOBAL_DEFAULTS: Final[dict] = {k: v for sec in GLOBAL_SECTIONS.values() for k, v in sec.items()}
+DEFAULT_OPTIONS: Final[dict] = {**BASIC_DEFAULTS, **EXPERT_DEFAULTS, **GLOBAL_DEFAULTS}
 
 # Learning status values (per TRV)
 STATUS_IDLE: Final = "idle"

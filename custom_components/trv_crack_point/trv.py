@@ -48,7 +48,6 @@ from .const import (
     CONF_SETTLE_MIN,
     CONF_TRV,
     CONF_TRVS,
-    DEFAULT_CRACK,
     DEFAULT_LIMIT,
     DOMAIN,
     EVENT_CRACK_CHANGED,
@@ -141,9 +140,10 @@ class TrvController:
         self._saver = Saver(self.hass, f"{DOMAIN}.{key}", self._as_dict)
         initial = cfg.get(CONF_CRACK)
         self.learner = Learner(
-            int(initial) if initial is not None else DEFAULT_CRACK,
+            int(initial) if initial is not None else int(self.opt(CONF_SEARCH_START)),
             settings=self._learner_settings(),
-            calibrated=initial is not None,
+            calibrated=False,
+            suggested=initial is not None,
         )
         self.limiter = Limiter()
         self.stepper = CalmStepper()
@@ -410,25 +410,25 @@ class TrvController:
         return self.mapped is not None and self.limiter.is_limiting(self.mapped)
 
     def _start_calibration(self, auto: bool) -> None:
-        centre = self.learner.crack if self.learner.calibrated else None
+        centre = self.learner.crack if self.learner.calibrated or self.learner.suggested else None
         self.calibration = Calibration(centre, self._now(), self._calibration_settings())
         self.calibration_auto = auto
         self.calibration_note = "running"
         kind = "searching for the crack point" if self.calibration.search else "checking the crack point"
         self._log(
-            f"{'automatic ' if auto else ''}calibration started ({kind}): settling at "
-            f"{self.calibration.start_opening} %, then stepping up to at most {self.calibration.max_opening} %"
+            f"{'automatic ' if auto else ''}calibration started ({kind}): valve closed to cool, then "
+            f"{self.calibration.start_opening} % and up to at most {self.calibration.max_opening} %"
         )
         self.learner.restart_hold()
 
     def _end_calibration_now(self, note: str) -> None:
         assert self.calibration is not None
         self.calibration.cancel()
-        searched_auto = self.calibration.search and self.calibration_auto
+        auto = self.calibration_auto
         self.calibration = None
         self.calibration_note = note
         self._log(f"calibration {note}")
-        if searched_auto:
+        if auto:
             self.room.search_ended(self)
 
     def _maybe_auto_calibrate(self, now: float) -> None:
@@ -466,7 +466,13 @@ class TrvController:
 
         if self.calibration is not None and self.calibration.active:
             if observe:
+                start = self.calibration.start_opening
                 outcome = self.calibration.tick(now, raw, self.limit)
+                if self.calibration.start_opening < start:
+                    self._log(
+                        f"water already flows at {start} %: valve closed to cool, "
+                        f"then again from {self.calibration.start_opening} %"
+                    )
                 if outcome is not None:
                     self._finish_calibration(outcome)
             if self.calibration is not None and self.calibration.active:
@@ -594,7 +600,7 @@ class TrvController:
     def _finish_calibration(self, outcome) -> None:
         assert self.calibration is not None
         searched = self.calibration.search
-        auto_search = searched and self.calibration_auto
+        auto = self.calibration_auto
         self.calibration = None
         now = self._now()
         if outcome.result == RESULT_FOUND and outcome.crack is not None:
@@ -606,7 +612,7 @@ class TrvController:
             self._update_issue(ISSUE_NO_FLOW, False)
         elif outcome.result == RESULT_NO_FLOW and not searched:
             self.calibration_note = "no flow near the crack point; searching the whole range next"
-            self.learner.calibrated = False
+            self.learner.calibrated = self.learner.suggested = False
             self.auto_retry_at = None
         elif outcome.result == RESULT_NO_FLOW:
             self.calibration_note = "no flow found"
@@ -620,7 +626,7 @@ class TrvController:
                 self.auto_retry_at = now + AUTO_RETRY_NO_FLOW_S
         self._log(f"calibration finished: {self.calibration_note}")
         self.learner.restart_hold()
-        if auto_search:
+        if auto:
             self.room.search_ended(self)
         self._save()
 

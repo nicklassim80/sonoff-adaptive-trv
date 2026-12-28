@@ -9,6 +9,7 @@ from custom_components.trv_crack_point.const import (
     BASIC_DEFAULTS,
     EXPERT_OPTIONAL,
     EXPERT_SECTIONS,
+    GLOBAL_SECTIONS,
     ISSUE_EXTERNAL,
     ISSUE_NO_FLOW,
     ISSUE_ROOM_SENSOR,
@@ -33,6 +34,15 @@ def test_expert_sections_fully_translated():
         keys = set(defaults) | set(EXPERT_OPTIONAL.get(name, []))
         assert set(sections[name]["data"]) == keys, name
         assert set(sections[name]["data_description"]) == keys, name
+
+
+def test_global_sections_fully_translated():
+    for part in ("config", "options"):
+        step = STRINGS[part]["step"]["global_settings"]
+        assert set(step["sections"]) == set(GLOBAL_SECTIONS)
+        for name, defaults in GLOBAL_SECTIONS.items():
+            assert set(step["sections"][name]["data"]) == set(defaults), name
+            assert set(step["sections"][name]["data_description"]) == set(defaults), name
 
 
 def test_basic_fields_translated():

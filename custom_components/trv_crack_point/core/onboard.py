@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-INTERNAL_SENSOR_VALUES = {"internal"}
+# Zigbee2MQTT names the choices differently per TRV model. With "remote_source_offline" the TRV has
+# lost its external sensor and uses the built-in one.
+INTERNAL_SENSOR_VALUES = {"internal", "local_temperature", "remote_source_offline"}
 
 
 def is_external_sensor(sensor_select_state: str | None) -> bool:

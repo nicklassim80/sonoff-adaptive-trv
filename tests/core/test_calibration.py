@@ -53,8 +53,11 @@ def test_limit_reached_counts_as_flow():
     while cal.phase == "settling":
         cal.tick(t, 22.0, LIMIT)
         t += MIN
-    outcome = cal.tick(t + MIN, 35.5, LIMIT)
-    assert outcome.result == RESULT_FOUND and outcome.crack == 19
+    cal.step_start = t  # step from 19 to 20 without flow, then reach the limit
+    cal.step_start_temp = 22.0
+    assert cal.tick(t + 30 * MIN, 22.0, LIMIT) is None and cal.opening == 20
+    outcome = cal.tick(t + 31 * MIN, 35.5, LIMIT)
+    assert outcome.result == RESULT_FOUND and outcome.crack == 20
 
 
 def test_cancel():
@@ -65,11 +68,33 @@ def test_cancel():
     assert not cal.active
 
 
-def test_settle_holds_start_opening():
+def test_settle_closes_the_valve():
     cal = Calibration(21, 0.0)
     for i in range(119):
         cal.tick(i * MIN, 30.0 - i * 0.05, LIMIT)
-        assert cal.opening == 19 and cal.phase == "settling"
+        assert cal.opening == 0 and cal.phase == "settling"
+
+
+def _settle_minutes(temp_at) -> int:
+    cal = Calibration(None, 0.0)
+    m = 0
+    while cal.phase == "settling":
+        cal.tick(m * MIN, temp_at(m), LIMIT)
+        m += 1
+    return m - 1
+
+
+def test_cold_radiator_settles_in_20_minutes():
+    assert _settle_minutes(lambda m: 19.0) == 20
+
+
+def test_warm_radiator_settles_when_it_has_cooled():
+    minutes = _settle_minutes(lambda m: 19 + 12 * 0.5 ** (m / 15))
+    assert 60 <= minutes <= 100
+
+
+def test_settling_never_takes_longer_than_the_settle_time():
+    assert _settle_minutes(lambda m: 60 - 0.1 * m) == 120
 
 
 # ---- Search calibration (no crack point known)
@@ -78,13 +103,44 @@ def test_settle_holds_start_opening():
 def test_search_starts_low_without_expected():
     cal = Calibration(None, 0.0)
     assert cal.search
-    assert (cal.start_opening, cal.max_opening) == (10, 40)
+    assert (cal.start_opening, cal.max_opening) == (5, 40)
 
 
 def test_search_finds_crack_point():
     outcome, openings = run(Calibration(None, 0.0), flow_at=18)
-    assert openings == list(range(10, 19))
+    assert openings == list(range(5, 19))
     assert outcome.result == RESULT_FOUND and outcome.crack == 18
+
+
+def test_search_goes_lower_when_water_already_flows_at_the_start():
+    outcome, openings = run(Calibration(None, 0.0), flow_at=3)
+    assert openings == [5, 1, 2, 3]
+    assert outcome.result == RESULT_FOUND and outcome.crack == 3
+
+
+def test_crack_point_exactly_at_the_search_start():
+    outcome, openings = run(Calibration(None, 0.0), flow_at=5)
+    assert openings == [5, 1, 2, 3, 4]
+    assert outcome.result == RESULT_FOUND and outcome.crack == 5
+
+
+def test_very_low_crack_point_ends():
+    outcome, openings = run(Calibration(None, 0.0), flow_at=0)
+    assert openings == [5, 1]
+    assert outcome.result == RESULT_FOUND and outcome.crack == 1
+
+
+def test_suggestion_far_too_high_goes_down_to_the_crack_point():
+    outcome, _ = run(Calibration(21, 0.0), flow_at=7)
+    assert outcome.result == RESULT_FOUND and outcome.crack == 7
+
+
+def test_limit_at_the_start_opening_closes_the_valve():
+    cal = Calibration(None, 0.0)
+    cal.tick(120 * MIN, 22.0, LIMIT)
+    assert cal.opening == 5
+    assert cal.tick(125 * MIN, 35.5, LIMIT) is None
+    assert cal.opening == 0 and cal.start_opening == 1
 
 
 def test_search_no_flow_up_to_max():

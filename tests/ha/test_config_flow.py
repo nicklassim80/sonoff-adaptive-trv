@@ -7,7 +7,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.trv_crack_point.const import DOMAIN
+from custom_components.trv_crack_point.const import DOMAIN, GLOBAL_DEFAULTS
 
 from .helpers import A, B, C, ROOM_SENSOR, add_trv, set_room, setup_room, trv_of
 
@@ -27,7 +27,9 @@ async def test_room_with_two_trvs(hass: HomeAssistant):
     result = await _start(hass, [A.climate, B.climate])
     assert result["step_id"] == "trv" and result["description_placeholders"]["trv"] == "Living room left"
     assert set(result["data_schema"].schema) == {"onboard_limit", "crack_point"}
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"onboard_limit": 35, "crack_point": 22})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"onboard_limit": 30, "crack_point": 22})
+    assert result["description_placeholders"]["trv"] == "Living room right"
+    assert result["data_schema"]({})["onboard_limit"] == 30  # carried over from the first TRV
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"onboard_limit": 40})
     assert result["type"] == "create_entry" and result["title"] == "Living room"
     assert result["description_placeholders"]["thermostat"] == "climate.living_room"
@@ -35,7 +37,9 @@ async def test_room_with_two_trvs(hass: HomeAssistant):
     entry = result["result"]
     assert entry.version == 2
     a, b = trv_of(entry, A), trv_of(entry, B)
-    assert a.learner.crack == 22 and a.learner.calibrated and a.learner.bounds == (19, 25)
+    assert a.learner.crack == 22 and a.learner.suggested and not a.learner.calibrated
+    assert b.learner.crack == 5 and not b.learner.suggested
+    assert a.limit == 30
     assert not b.learner.calibrated and b.limit == 40
     assert a.opening_entity == A.opening and a.closing_entity == B.closing.replace("right", "left")
     assert hass.states.get("climate.living_room") is not None
@@ -122,7 +126,7 @@ async def test_expert_sections_and_reset(hass: HomeAssistant):
     result = await _options(hass, entry, "expert")
     schema = result["data_schema"].schema
     names = {str(k) for k in schema}
-    assert {"valve_band", "learning", "regulation", "preheat", "exercise", "writes"} <= names
+    assert {"valve_band", "learning", "regulation", "writes"} <= names and not {"preheat", "exercise"} & names
     sec = next(v for k, v in schema.items() if str(k) == "regulation")
     assert sec.options["collapsed"] is True
     values = {}
@@ -202,13 +206,13 @@ async def test_global_settings_once(hass: HomeAssistant):
 
     set_outdoor(hass, 4.0)
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
-    assert result["type"] == "menu" and result["menu_options"] == ["room", "global_settings"]
+    assert result["type"] == "menu" and result["menu_options"] == ["global_settings", "room"]
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "global_settings"})
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"outdoor_sensor": OUTDOOR})
-    assert result["type"] == "create_entry" and result["options"] == {"outdoor_sensor": OUTDOOR}
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"outdoor_sensor": OUTDOOR, "preheat": {}, "exercise": {}})
+    assert result["type"] == "create_entry"
+    assert result["options"] == {"outdoor_sensor": OUTDOOR, "frost_temperature": 7.0, **GLOBAL_DEFAULTS}
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "global_settings"})
-    assert result["type"] == "abort" and result["reason"] == "already_configured"
+    assert result["type"] == "form" and result["step_id"] == "room"  # straight to adding a room
 
 
 async def test_room_uses_global_outdoor_or_not(hass: HomeAssistant, freezer):
@@ -233,7 +237,20 @@ async def test_room_uses_global_outdoor_or_not(hass: HomeAssistant, freezer):
     glob = next(e for e in hass.config_entries.async_entries(DOMAIN) if e.data.get("kind") == "global")
     result = await hass.config_entries.options.async_init(glob.entry_id)
     assert result["step_id"] == "global_settings"
-    await hass.config_entries.options.async_configure(result["flow_id"], {"outdoor_sensor": "sensor.garden"})
+    await hass.config_entries.options.async_configure(result["flow_id"], {"outdoor_sensor": "sensor.garden", "preheat": {"max_anticipation": 480}, "exercise": {"daily_exercise": False}})
     await hass.async_block_till_done()
     assert living.runtime_data.outdoor == -3.0
     assert living.runtime_data.outdoor_entity == "sensor.garden" != OUTDOOR
+    for entry in (living, bedroom):  # preheat and exercise settings are shared by all rooms
+        assert entry.runtime_data.options["max_anticipation"] == 480
+        assert entry.runtime_data.options["daily_exercise"] is False
+
+
+async def test_device_pages_link_to_the_settings(hass: HomeAssistant):
+    from homeassistant.helpers import device_registry as dr
+
+    entry = await setup_room(hass)
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert len(devices) == 2
+    for device in devices:
+        assert device.configuration_url.startswith("homeassistant://config/integrations/integration/trv_crack_point")

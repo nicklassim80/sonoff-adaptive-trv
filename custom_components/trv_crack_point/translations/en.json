@@ -5,7 +5,7 @@
         "title": "Sonoff Adaptive TRV",
         "menu_options": {
           "room": "Add a room",
-          "global_settings": "Global settings (outdoor sensor and weather)"
+          "global_settings": "Global settings (outdoor temperature, frost protection, preheating and valve exercise)"
         }
       },
       "room": {
@@ -15,28 +15,68 @@
           "name": "Room name",
           "room_sensor": "Room temperature sensor",
           "trvs": "TRVs (climate entities)",
-          "use_outdoor": "Use the outdoor sensor"
+          "use_outdoor": "Use the outdoor temperature"
         },
         "data_description": {
           "room_sensor": "Regulation uses this sensor, not the TRVs' own.",
-          "use_outdoor": "Let this room react to the outdoor temperature and use it for preheating. The outdoor sensor is chosen once, in the global settings."
+          "use_outdoor": "Let this room react to the outdoor temperature, now and in 2 hours, and use it for preheating. It is chosen once, in the global settings."
         }
       },
       "global_settings": {
         "title": "Global settings",
-        "description": "Settings shared by all rooms.",
+        "description": "Settings shared by all rooms. Each room has its own basic and expert settings: open the gear next to the room on the integration's page.",
         "data": {
-          "outdoor_sensor": "Outdoor temperature sensor",
-          "weather_entity": "Weather"
+          "outdoor_sensor": "Outdoor temperature now",
+          "weather_entity": "Outdoor temperature in 2 hours",
+          "frost_temperature": "Frost protection temperature"
         },
         "data_description": {
-          "outdoor_sensor": "Optional. Rooms can use it to react to the weather and preheat on time. Valve exercise uses it too (only below 10 °C outside).",
-          "weather_entity": "Optional: a weather entity with an hourly forecast. Rooms take the next 2 hours into account, and use its current temperature when there is no outdoor sensor reading."
+          "outdoor_sensor": "Your outdoor temperature sensor. Leave it empty to take the temperature now from the weather service below. Valve exercise uses it too.",
+          "weather_entity": "A weather service with an hourly forecast. Rooms heat and preheat by both: the temperature now and how it changes over the next 2 hours. Without it, only the temperature now counts.",
+          "frost_temperature": "A room that is switched off still heats when it gets colder than this."
+        },
+        "sections": {
+          "preheat": {
+            "name": "Preheating",
+            "description": "How rooms start early for a scheduled change. Each room has its own switch for preheating.",
+            "data": {
+              "default_slope": "Default heating slope",
+              "default_dead_time": "Default dead time",
+              "preheat_margin": "Margin",
+              "min_anticipation": "Minimum anticipation",
+              "max_anticipation": "Maximum anticipation",
+              "retention_days": "Keep cycles for",
+              "replan_delta": "Re-plan delta"
+            },
+            "data_description": {
+              "default_slope": "Used until cycles are learned. Low = start early.",
+              "default_dead_time": "Used until cycles are learned.",
+              "preheat_margin": "Added to every predicted anticipation.",
+              "min_anticipation": "A preheat starts at least this early.",
+              "max_anticipation": "A preheat starts at most this early.",
+              "retention_days": "Older learned cycles are dropped.",
+              "replan_delta": "A started preheat is withdrawn only when a new prediction starts this much later."
+            }
+          },
+          "exercise": {
+            "name": "Valve exercise",
+            "description": "Against sticking valves in the heating season.",
+            "data": {
+              "exercise_time": "Exercise time",
+              "exercise_outdoor_threshold": "Outdoor threshold",
+              "daily_exercise": "Daily move"
+            },
+            "data_description": {
+              "exercise_time": "Time of the daily move and the monthly full stroke.",
+              "exercise_outdoor_threshold": "Exercise runs only when it is colder than this outside.",
+              "daily_exercise": "Move each TRV to the top of its band once a day (skipped if it was there in the last 24 h)."
+            }
+          }
         }
       },
       "trv": {
         "title": "{trv}",
-        "description": "Settings for {trv}. Leave the crack point empty to have it found automatically: the first time the room is below target while heating, the valve is closed for a while and then opened 1 % at a time from 10 % until water flows (a few hours, once, one TRV of the room at a time).",
+        "description": "Settings for {trv}. Leave the crack point empty to have it found automatically: the first time the room is below target while heating, the valve is closed for a while and then opened 1 % at a time from 5 % until water flows, or from lower if it already flows there (a few hours, once, one TRV of the room at a time). Until then the TRV works from a provisional crack point of 5 %. A crack point you enter is only a suggestion: the TRV uses it at once, then checks it and keeps learning.",
         "data": {
           "onboard_limit": "Maximum TRV onboard temperature",
           "crack_point": "Crack point (optional)",
@@ -44,8 +84,8 @@
           "closing_entity": "Valve closing degree"
         },
         "data_description": {
-          "onboard_limit": "When the TRV's own sensor (under the radiator cover) reaches this, the valve is throttled to keep return temperatures low.",
-          "crack_point": "The valve opening (%) where water first flows, if you know it. Counts as calibrated.",
+          "onboard_limit": "When the TRV's own sensor (under the radiator cover) reaches this, the valve is throttled to keep return temperatures low. Applies to this TRV only.",
+          "crack_point": "Your best guess of the valve opening (%) where water first flows. The TRV checks it and adjusts it by itself.",
           "opening_entity": "Not found automatically: pick the TRV's valve opening degree entity.",
           "closing_entity": "Not found automatically: pick the TRV's valve closing degree entity."
         }
@@ -89,7 +129,7 @@
           "helper_on_preset": "Schedule helper on",
           "helper_off_preset": "Schedule helper off",
           "preheat_enabled": "Preheating",
-          "use_outdoor": "Use the outdoor sensor"
+          "use_outdoor": "Use the outdoor temperature"
         },
         "data_description": {
           "room_sensor": "Regulation uses this sensor.",
@@ -100,12 +140,12 @@
           "helper_on_preset": "Preset while a schedule helper is on.",
           "helper_off_preset": "Preset while a schedule helper is off.",
           "preheat_enabled": "Start heating early so scheduled temperatures are reached on time.",
-          "use_outdoor": "React to the outdoor temperature and use it for preheating. The sensor itself is chosen in the global settings."
+          "use_outdoor": "React to the outdoor temperature, now and in 2 hours, and use it for preheating. It is chosen in the global settings."
         }
       },
       "expert": {
         "title": "Expert settings",
-        "description": "Fine-tuning. Every field has a sensible default.",
+        "description": "Fine-tuning of this room. Every field has a sensible default. Preheating and valve exercise are in the global settings.",
         "data": {
           "reset_defaults": "Reset all expert settings to defaults",
           "reset_preheat_learning": "Reset preheat learning"
@@ -157,7 +197,7 @@
             },
             "data_description": {
               "hold_minutes": "How long an opening must be held before it is judged.",
-              "settle_minutes": "How long the valve stays closed before a calibration steps up.",
+              "settle_minutes": "Longest wait for the radiator to cool. A calibration goes on sooner when it has stopped getting colder.",
               "flow_threshold": "Onboard rise above resting that means water flows.",
               "no_flow_threshold": "Onboard rise below this means no water flows.",
               "leak_margin": "Onboard reading this far above room while closed means the valve leaks.",
@@ -165,7 +205,7 @@
               "required_evidence": "Same verdict needed this many times before the crack point changes.",
               "cooldown_hours": "Hours between two learned crack point changes.",
               "learning_range": "How far learning may move from the calibrated crack point before searching again.",
-              "search_start": "First opening of an automatic search.",
+              "search_start": "First opening of an automatic search. If water already flows there, it starts again lower.",
               "search_max": "Highest opening an automatic search tries.",
               "limit_margin": "The onboard limit is released this far below the limit.",
               "limit_step_minutes": "Minutes between two limit steps.",
@@ -183,8 +223,7 @@
               "ki": "Integral gain (Ki)",
               "ko": "Outdoor gain (Ko)",
               "forecast_hours": "Forecast hours",
-              "fallback_demand": "Fallback demand",
-              "frost_temperature": "Frost temperature"
+              "fallback_demand": "Fallback demand"
             },
             "data_description": {
               "cycle_minutes": "How often the room demand is computed.",
@@ -193,13 +232,69 @@
               "ki": "How fast a lasting offset is corrected.",
               "ko": "Extra demand per kelvin of target minus outdoor temperature.",
               "forecast_hours": "How far ahead the weather forecast counts, for regulation and preheating. 0 = only the temperature now.",
-              "fallback_demand": "Demand used when the room sensor is gone, and for frost protection.",
-              "frost_temperature": "In off mode the room still heats below this."
+              "fallback_demand": "Demand used when the room sensor is gone, and for frost protection."
             }
           },
+          "writes": {
+            "name": "Writes",
+            "description": "How the TRVs are written.",
+            "data": {
+              "retry_minutes": "Write retry interval",
+              "recalibration_delay_seconds": "Recalibration delay"
+            },
+            "data_description": {
+              "retry_minutes": "A TRV that reports a different opening is written again at most this often.",
+              "recalibration_delay_seconds": "Hold time at 100 % during a recalibration or exercise."
+            }
+          }
+        }
+      },
+      "add_trv": {
+        "title": "Add TRV",
+        "data": {
+          "trv_climate": "TRV (climate entity)"
+        }
+      },
+      "trv": {
+        "title": "{trv}",
+        "description": "Settings for {trv}. Leave the crack point empty to have it found automatically: the first time the room is below target while heating, the valve is closed for a while and then opened 1 % at a time from 5 % until water flows, or from lower if it already flows there (a few hours, once, one TRV of the room at a time). Until then the TRV works from a provisional crack point of 5 %. A crack point you enter is only a suggestion: the TRV uses it at once, then checks it and keeps learning.",
+        "data": {
+          "onboard_limit": "Maximum TRV onboard temperature",
+          "crack_point": "Crack point (optional)",
+          "opening_entity": "Valve opening degree",
+          "closing_entity": "Valve closing degree"
+        },
+        "data_description": {
+          "onboard_limit": "When the TRV's own sensor (under the radiator cover) reaches this, the valve is throttled to keep return temperatures low. Applies to this TRV only.",
+          "crack_point": "Your best guess of the valve opening (%) where water first flows. The TRV checks it and adjusts it by itself.",
+          "opening_entity": "Not found automatically: pick the TRV's valve opening degree entity.",
+          "closing_entity": "Not found automatically: pick the TRV's valve closing degree entity."
+        }
+      },
+      "remove_trv": {
+        "title": "Remove TRV",
+        "description": "Its entities and learned state are removed. The other TRVs keep theirs.",
+        "data": {
+          "remove": "TRV"
+        }
+      },
+      "global_settings": {
+        "title": "Global settings",
+        "description": "Settings shared by all rooms. Each room has its own basic and expert settings: open the gear next to the room on the integration's page.",
+        "data": {
+          "outdoor_sensor": "Outdoor temperature now",
+          "weather_entity": "Outdoor temperature in 2 hours",
+          "frost_temperature": "Frost protection temperature"
+        },
+        "data_description": {
+          "outdoor_sensor": "Your outdoor temperature sensor. Leave it empty to take the temperature now from the weather service below. Valve exercise uses it too.",
+          "weather_entity": "A weather service with an hourly forecast. Rooms heat and preheat by both: the temperature now and how it changes over the next 2 hours. Without it, only the temperature now counts.",
+          "frost_temperature": "A room that is switched off still heats when it gets colder than this."
+        },
+        "sections": {
           "preheat": {
             "name": "Preheating",
-            "description": "How the room starts early for a scheduled change.",
+            "description": "How rooms start early for a scheduled change. Each room has its own switch for preheating.",
             "data": {
               "default_slope": "Default heating slope",
               "default_dead_time": "Default dead time",
@@ -232,60 +327,7 @@
               "exercise_outdoor_threshold": "Exercise runs only when it is colder than this outside.",
               "daily_exercise": "Move each TRV to the top of its band once a day (skipped if it was there in the last 24 h)."
             }
-          },
-          "writes": {
-            "name": "Writes",
-            "description": "How the TRVs are written.",
-            "data": {
-              "retry_minutes": "Write retry interval",
-              "recalibration_delay_seconds": "Recalibration delay"
-            },
-            "data_description": {
-              "retry_minutes": "A TRV that reports a different opening is written again at most this often.",
-              "recalibration_delay_seconds": "Hold time at 100 % during a recalibration or exercise."
-            }
           }
-        }
-      },
-      "add_trv": {
-        "title": "Add TRV",
-        "data": {
-          "trv_climate": "TRV (climate entity)"
-        }
-      },
-      "trv": {
-        "title": "{trv}",
-        "description": "Settings for {trv}. Leave the crack point empty to have it found automatically: the first time the room is below target while heating, the valve is closed for a while and then opened 1 % at a time from 10 % until water flows (a few hours, once, one TRV of the room at a time).",
-        "data": {
-          "onboard_limit": "Maximum TRV onboard temperature",
-          "crack_point": "Crack point (optional)",
-          "opening_entity": "Valve opening degree",
-          "closing_entity": "Valve closing degree"
-        },
-        "data_description": {
-          "onboard_limit": "When the TRV's own sensor (under the radiator cover) reaches this, the valve is throttled to keep return temperatures low.",
-          "crack_point": "The valve opening (%) where water first flows, if you know it. Counts as calibrated.",
-          "opening_entity": "Not found automatically: pick the TRV's valve opening degree entity.",
-          "closing_entity": "Not found automatically: pick the TRV's valve closing degree entity."
-        }
-      },
-      "remove_trv": {
-        "title": "Remove TRV",
-        "description": "Its entities and learned state are removed. The other TRVs keep theirs.",
-        "data": {
-          "remove": "TRV"
-        }
-      },
-      "global_settings": {
-        "title": "Global settings",
-        "description": "Settings shared by all rooms.",
-        "data": {
-          "outdoor_sensor": "Outdoor temperature sensor",
-          "weather_entity": "Weather"
-        },
-        "data_description": {
-          "outdoor_sensor": "Optional. Rooms can use it to react to the weather and preheat on time. Valve exercise uses it too (only below 10 °C outside).",
-          "weather_entity": "Optional: a weather entity with an hourly forecast. Rooms take the next 2 hours into account, and use its current temperature when there is no outdoor sensor reading."
         }
       }
     },
@@ -393,7 +435,7 @@
   "issues": {
     "external_sensor": {
       "title": "{name} uses an external temperature sensor",
-      "description": "Crack point learning needs the TRV's internal sensor. In Zigbee2MQTT set the temperature sensor of {name} to internal."
+      "description": "Crack point learning needs the TRV's internal sensor. Until it is used, the onboard temperature limit does not work either. In Zigbee2MQTT set the temperature sensor of {name} to internal (local_temperature on some models)."
     },
     "calibration_no_flow": {
       "title": "No flow found for {name}",

@@ -7,7 +7,7 @@ Lets a user set up one room with a room temperature sensor and several Sonoff TR
 ## ADDED Requirements
 
 ### Requirement: Room setup form
-Adding the integration SHALL offer to add a room or the global settings. The room form MUST ask for a room name, a room temperature sensor (required), one or more TRV climate entities, and whether the room uses the global outdoor sensor (default on). No other input SHALL be required.
+Adding the integration SHALL offer the global settings or a room, and go straight to adding a room once the global settings exist. The integration MUST be listed under Integrations, not Helpers. The room form MUST ask for a room name, a room temperature sensor (required), one or more TRV climate entities, and whether the room uses the global outdoor sensor (default on). No other input SHALL be required.
 
 #### Scenario: Room with two TRVs
 - **WHEN** the user enters name "Living room", picks a room sensor and two TRVZB climate entities
@@ -18,15 +18,19 @@ Adding the integration SHALL offer to add a room or the global settings. The roo
 - **THEN** the form shows an error and no entry is created
 
 ### Requirement: Per-TRV inputs in a room
-For each TRV, the setup SHALL ask only for the maximum onboard temperature (°C, 20–60, default 35) and an optional crack point (0–99). An empty crack point MUST leave the TRV uncalibrated, so the automatic search finds it. An entered crack point MUST count as calibrated.
+For each TRV, the setup SHALL ask only for the maximum onboard temperature (°C, 20–60, default 35) and an optional crack point (0–99). An empty crack point MUST leave the TRV uncalibrated with the search start (default 5) as its provisional crack point, so the automatic search finds it. An entered crack point MUST be a suggestion: it is used at once but not calibrated, an automatic check runs around it, and a search follows when the check finds no flow.
 
 #### Scenario: Crack point left empty
 - **WHEN** a TRV is added without a crack point
-- **THEN** it starts with a provisional crack point, marked not calibrated
+- **THEN** it starts with a provisional crack point of 5, marked not calibrated
 
 #### Scenario: Crack point entered
 - **WHEN** a TRV is added with crack point 22
-- **THEN** its crack point is 22, it counts as calibrated, and its learning bounds are 19–25
+- **THEN** its crack point is 22, marked not calibrated, and an automatic check from 20 to 25 starts once the room is below target
+
+#### Scenario: Suggested crack point without flow
+- **WHEN** the check around a suggested crack point finds no flow
+- **THEN** a search from the search start follows
 
 ### Requirement: Basic settings
 The room's options SHALL offer a basic settings form. It MUST hold:
@@ -51,9 +55,16 @@ The integration SHALL have one global settings entry holding the outdoor tempera
 - **THEN** the living room's demand has an outdoor part and the bedroom's has none, and both rooms' valve exercise sees 4 °C
 #### Scenario: Second global settings
 - **WHEN** the user adds global settings again
-- **THEN** the flow aborts and points to the existing global settings entry
+- **THEN** the flow goes straight to adding a room; the existing entry is changed with its own settings
+### Requirement: Shared fine-tuning
+The global settings SHALL also hold the frost protection temperature (default 7 °C) and, in collapsed sections, the preheat fine-tuning and the valve exercise settings. They MUST apply to every room. Rooms MUST NOT have their own copies.
+
+#### Scenario: Shared setting changed
+- **WHEN** the user turns the daily exercise off in the global settings
+- **THEN** no TRV in any room makes a daily move
+
 ### Requirement: Expert settings
-All other settings SHALL be in a separate expert settings form. It MUST group them in collapsed sections (valve band, learning, regulation, preheat, writes), with a default and a description for each field. It MUST offer resetting all expert settings to their defaults. Basic settings MUST NOT show expert fields.
+All other settings SHALL be in a separate expert settings form. It MUST group them in collapsed sections (valve band, learning, regulation, writes), with a default and a description for each field. It MUST offer resetting all expert settings to their defaults. Basic settings MUST NOT show expert fields.
 
 #### Scenario: Opening expert settings
 - **WHEN** the user opens the room's options

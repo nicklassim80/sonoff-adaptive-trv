@@ -135,6 +135,16 @@ async def test_external_sensor_raises_issue_and_gates(hass: HomeAssistant):
     assert issues.async_get_issue(DOMAIN, f"external_sensor_{c.key}") is None
 
 
+async def test_local_temperature_counts_as_the_internal_sensor(hass: HomeAssistant):
+    """Newer TRV models call the internal sensor local_temperature: the limit and learning must work."""
+    entry = await setup_room(hass)
+    c = trv_of(entry)
+    hass.states.async_set(SELECT, "local_temperature")
+    await hass.async_block_till_done()
+    assert c.reading.usable
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"external_sensor_{c.key}") is None
+
+
 async def test_raw_onboard_sensor_removes_offset(hass: HomeAssistant):
     await setup_room(hass)
     set_onboard(hass, 26.0, offset=-4.0)  # TRV reports 22.0
@@ -161,8 +171,8 @@ async def test_calibration_runs_and_sets_crack(hass: HomeAssistant, freezer):
     set_onboard(hass, 21.0)
     c.press_calibrate()
     await hass.async_block_till_done()
-    assert c.status == "calibrating" and c.applied == 19
-    await tick(hass, freezer, 121)  # settle
+    assert c.status == "calibrating" and c.applied == 0
+    await tick(hass, freezer, 21)  # settle: the radiator is cold
     for _ in range(31):  # hold at 19: no rise
         await tick(hass, freezer, 1)
     assert c.calibration.opening == 20
@@ -219,11 +229,15 @@ async def test_new_trv_searches_crack_point_by_itself(hass: HomeAssistant, freez
 
     set_room(hass, 20.5)
     await tick(hass, freezer, 1)
-    assert c.status == "calibrating" and c.calibration.search and c.applied == 10
-    await tick(hass, freezer, 121)  # settle
-    for _ in range(3):  # 10, 11, 12: no flow
-        await _hold(hass, freezer, 0.0)
-    assert c.calibration.opening == 13
+    assert c.status == "calibrating" and c.calibration.search and c.applied == 0
+    await tick(hass, freezer, 21)  # settle: the radiator is cold
+    assert c.applied == 5
+    openings_seen = []
+    while c.calibration.opening < 13:  # no flow: one step per 30 minutes
+        openings_seen.append(c.calibration.opening)
+        await tick(hass, freezer, 1)
+        assert len(openings_seen) < 300
+    assert [openings_seen.count(o) for o in range(6, 13)] == [30] * 7
     await _hold(hass, freezer, 1.5)
     assert c.calibration is None
     assert c.learner.calibrated and c.learner.crack == 13 and c.learner.bounds == (10, 16)
@@ -231,6 +245,44 @@ async def test_new_trv_searches_crack_point_by_itself(hass: HomeAssistant, freez
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert trv_of(entry).learner.calibrated and trv_of(entry).learner.crack == 13
+
+
+async def test_suggested_crack_point_is_checked_and_corrected(hass: HomeAssistant, freezer):
+    """Scenario: Crack point entered - used at once, then checked around the suggestion."""
+    entry = await setup_room(hass, calibrated=False, cracks={A: 22}, room=21.2)
+    c = trv_of(entry)
+    async_mock_service(hass, "number", "set_value")
+    set_onboard(hass, 21.0)
+    await tick(hass, freezer, 5)
+    assert c.learner.crack == 22 and c.calibration is None and not c.learner.calibrated
+
+    set_room(hass, 20.5)
+    await tick(hass, freezer, 1)
+    assert not c.calibration.search and c.calibration_auto and c.applied == 0
+    await tick(hass, freezer, 21)  # settle: the radiator is cold
+    assert c.applied == 20
+    await _hold(hass, freezer, 0.0)  # 20: no flow
+    await _hold(hass, freezer, 1.5)  # 21: flow
+    assert c.learner.calibrated and c.learner.crack == 21 and not c.learner.suggested
+    assert entry.runtime_data.searching_key is None
+
+
+async def test_wrong_suggestion_leads_to_a_wide_search(hass: HomeAssistant, freezer):
+    """Scenario: Suggested crack point without flow. It also survives a restart as a suggestion."""
+    entry = await setup_room(hass, calibrated=False, cracks={A: 22}, room=21.2)
+    async_mock_service(hass, "number", "set_value")
+    set_onboard(hass, 21.0)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    c = trv_of(entry)
+    assert c.learner.suggested
+
+    set_room(hass, 20.5)
+    await tick(hass, freezer, 22)
+    for _ in range(6):  # 20 to 25: no flow
+        await _hold(hass, freezer, 0.0)
+    await tick(hass, freezer, 2)
+    assert c.calibration is not None and c.calibration.search and c.calibration.start_opening == 5
 
 
 async def test_search_no_flow_raises_issue_and_waits(hass: HomeAssistant, freezer):

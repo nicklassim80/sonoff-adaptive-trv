@@ -149,8 +149,9 @@ async def test_global_settings_need_an_hourly_forecast(hass: HomeAssistant):
     flow = hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": "user"})
     result = await flow.async_configure(result["flow_id"], {"next_step_id": "global_settings"})
-    result = await flow.async_configure(result["flow_id"], {"weather_entity": WEATHER})
+    result = await flow.async_configure(result["flow_id"], {"weather_entity": WEATHER, "preheat": {}, "exercise": {}})
     assert result["type"] == "form" and result["errors"] == {"weather_entity": "no_hourly_forecast"}
     add_weather(hass, features=2)
-    result = await flow.async_configure(result["flow_id"], {"weather_entity": WEATHER})
-    assert result["type"] == "create_entry" and result["options"] == {"weather_entity": WEATHER}
+    result = await flow.async_configure(result["flow_id"], {"weather_entity": WEATHER, "preheat": {}, "exercise": {}})
+    assert result["type"] == "create_entry"
+    assert result["options"]["weather_entity"] == WEATHER and result["options"]["frost_temperature"] == 7.0

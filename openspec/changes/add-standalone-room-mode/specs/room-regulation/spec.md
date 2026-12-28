@@ -27,7 +27,7 @@ The room thermostat SHALL offer presets comfort, eco and away, each with its own
 - **THEN** the preset becomes none and the target is 22 °C
 
 ### Requirement: Frost protection
-In off mode, the room SHALL still heat when the room temperature falls below the frost temperature (expert setting, default 7 °C), at the fallback demand until it is 1 K above it. Without a room temperature, off mode MUST NOT heat.
+In off mode, the room SHALL still heat when the room temperature falls below the frost temperature (global setting, default 7 °C), at the fallback demand until it is 1 K above it. Without a room temperature, off mode MUST NOT heat.
 
 #### Scenario: Cold snap while off
 - **GIVEN** the room thermostat is off

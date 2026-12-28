@@ -17,8 +17,9 @@ about ±1 % over time. For each room, this integration:
 - **widens that band for valves that need more**, one TRV at a time (see Valve range).
 - **looks 2 hours ahead** when you give it a weather entity with an hourly forecast.
 - **finds each crack point by itself.** The first time the room is below target while heating, a
-  TRV closes to 10 % for 2 h so the cover cools, then opens 1 % every 30 min until its own sensor
-  rises 1 K. One TRV of a room searches at a time. This takes a few hours, once per TRV.
+  TRV closes until the radiator has cooled (20 min if it is cold, at most 2 h), then opens to 5 % and 1 % more every 30 min until its
+  own sensor rises 1 K. If water already flows at 5 %, it closes again and starts at 1 %. One TRV of a room searches at a time. This takes a few hours, once per TRV. Until then
+  it works from 5 %.
 - **learns the crack point slowly** from the TRV's own sensor under the radiator cover: ±1 % at a
   time, after 3 observations in a row, at most once per 24 h.
 - **limits each TRV's onboard temperature** (default 35 °C) to keep return temperatures low.
@@ -38,24 +39,30 @@ Assistant server (over Samba or SSH), then restart Home Assistant.
 
 1. Enable the TRV's `valve_opening_degree` and `valve_closing_degree` entities. They are sometimes
    disabled by default.
-2. Set `temperature_sensor_select` to **internal** and `local_temperature_calibration` to **0**.
+2. Set `temperature_sensor_select` to **internal** (**local_temperature** on some models) and `local_temperature_calibration` to **0**.
    The integration needs the TRV's own sensor reading.
 
 ## Set up a room
 
 Settings → Devices & services → Add integration → **Sonoff Adaptive TRV**.
 
-Once, choose **Global settings** and pick the outdoor temperature sensor and a weather entity with
-an hourly forecast (both optional). All rooms share them, and valve exercise always uses the
+First choose **Global settings** and pick the **outdoor temperature now** (a sensor) and the
+**outdoor temperature in 2 hours** (a weather entity with an hourly forecast). Rooms use both; each
+is optional. Then set the frost protection temperature (default 7 °C), and
+the fine-tuning of preheating and valve exercise. All rooms share them, and valve exercise always uses the
 outdoor temperature. Without an outdoor sensor reading, the weather entity's current temperature
 is used. Change them later with that entry's **Configure**; the rooms then reload.
 
-For each room, add the integration again and choose **Add a room**:
+Everything is on the integration's own page: Settings → Devices & services → **Integrations** →
+**Sonoff Adaptive TRV**. It lists the global settings and each room, with a gear for its settings.
+For each room, add an entry there:
 
 1. Enter the room name, pick the room temperature sensor and the room's TRVs, and choose whether
    the room uses the outdoor sensor (for regulation and preheating; on by default).
 2. For each TRV, enter the maximum onboard temperature (default 35 °C) and, if you know it, the
-   crack point. Leave the crack point empty to have it found automatically.
+   crack point. It is only a suggestion: the TRV uses it at once, checks from 2 % below to 3 % above
+   it the first time the room is below target, and searches from 5 % if no water flows there.
+   Leave it empty to search from 5 % right away.
 
 If a TRV's valve entities can't be found, you're asked to pick them. If one is disabled, or the TRV
 already belongs to another room, the form says so.
@@ -65,14 +72,14 @@ mode with preset comfort.
 
 ## Settings
 
-Open the room's **Configure** menu:
+On the integration's page, open the room's gear (the room's device page links there):
 
 - **Basic settings:** room sensor; whether the room uses the outdoor sensor; the comfort, eco and away temperatures (defaults
   21, 20 and 18 °C); schedulers and the presets used while a schedule helper is on or off;
   preheating on or off; each TRV's maximum onboard temperature. Changed preset temperatures apply
   right away.
 - **Expert settings:** everything else, in collapsed sections: valve band, crack point learning,
-  regulation, preheating, valve exercise and writes. Every field has a default and a description.
+  regulation and writes. Every field has a default and a description.
   Tick **Reset all expert settings to defaults** to go back (crack points and learned data are
   kept), or **Reset preheat learning** to forget the room's learned heating cycles.
 - **Add TRV / Remove TRV.** Removing a TRV removes its entities and learned state; the other
@@ -83,7 +90,8 @@ Open the room's **Configure** menu:
 - **Presets:** comfort, eco and away set the target to their temperature. Setting a temperature
   directly switches to preset none.
 - **Off:** every TRV goes to its closed position (crack point − 1, not 0, to save motor travel).
-  **Frost protection** still heats in off mode when the room falls below 7 °C, at the fallback
+  **Frost protection** still heats in off mode when the room falls below the global frost
+  protection temperature (default 7 °C), at the fallback
   demand, until it is 1 K above.
 - **The TRVs show the room target.** Each TRV is kept in heat mode with its setpoint equal to the
   room target. The valve position comes only from the opening and closing degrees, so the setpoint
@@ -153,7 +161,7 @@ Each TRV's learning status shows its valve moves today and yesterday, by cause.
 
 ## Valve exercise
 
-Against sticking, only when it is below 10 °C outside (expert settings):
+Against sticking, only when it is below 10 °C outside (global settings):
 
 - **On the 1st of the month at 09:00**, each TRV opens to 100 %, closes to 0 % and returns, one TRV
   every 2 minutes. On a mild 1st, or without an outdoor reading, that month is skipped.

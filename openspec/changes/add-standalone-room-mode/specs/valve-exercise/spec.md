@@ -60,7 +60,7 @@ An exercise SHALL be postponed while the TRV is calibrating, searching or recali
 - **THEN** its monthly full stroke runs at 12:00 on 2 March, as soon as it is back
 
 ### Requirement: Exercise status
-Each TRV's learning status attributes SHALL show the time of the last full stroke and the last daily move. The room's expert settings MUST let the user change the exercise time and the outdoor threshold, and turn the daily move off.
+Each TRV's learning status attributes SHALL show the time of the last full stroke and the last daily move. The global settings MUST let the user change the exercise time and the outdoor threshold, and turn the daily move off.
 
 #### Scenario: Checking the last stroke
 - **WHEN** the user opens a TRV's learning status

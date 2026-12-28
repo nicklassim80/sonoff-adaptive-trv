@@ -26,6 +26,7 @@ from .const import (
     CONF_FALLBACK_DEMAND,
     CONF_FORECAST_H,
     CONF_FROST_C,
+    DEFAULT_FROST_C,
     CONF_HELPER_OFF_PRESET,
     CONF_HELPER_ON_PRESET,
     CONF_KI,
@@ -49,6 +50,7 @@ from .const import (
     CONF_TRV,
     CONF_TRVS,
     DEFAULT_OPTIONS,
+    GLOBAL_DEFAULTS,
     DOMAIN,
     EXERCISE_STAGGER_S,
     FORECAST_REFRESH_S,
@@ -77,6 +79,12 @@ FROST_HYSTERESIS_K = 1.0
 PREHEAT_OVERRUN_S = 3600.0
 
 
+def global_frost(hass: HomeAssistant) -> float:
+    """Frost protection temperature from the global settings, or the default without them."""
+    entry = global_entry(hass)
+    return float(entry.options.get(CONF_FROST_C, DEFAULT_FROST_C)) if entry else DEFAULT_FROST_C
+
+
 def global_entry(hass: HomeAssistant) -> ConfigEntry | None:
     return next(
         (e for e in hass.config_entries.async_entries(DOMAIN) if e.data.get(CONF_KIND) == KIND_GLOBAL), None
@@ -93,6 +101,14 @@ def weather_entity(hass: HomeAssistant) -> str | None:
     """The weather entity chosen in the global settings, if any."""
     entry = global_entry(hass)
     return entry.options.get(CONF_WEATHER) if entry is not None else None
+
+
+def room_options(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
+    """Everything the room runs with: defaults, its own options, and the settings shared by all rooms."""
+    glob = global_entry(hass)
+    own = {k: v for k, v in entry.options.items() if k not in GLOBAL_DEFAULTS}
+    shared = {k: v for k, v in glob.options.items() if k in GLOBAL_DEFAULTS} if glob else {}
+    return {**DEFAULT_OPTIONS, **own, **shared}
 
 
 def trv_key(entry_id: str, trv_entity: str) -> str:
@@ -112,7 +128,7 @@ class RoomController:
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
-        self.options: dict[str, Any] = {**DEFAULT_OPTIONS, **entry.options}
+        self.options: dict[str, Any] = room_options(hass, entry)
         self.name: str = entry.data.get(CONF_NAME) or entry.title
         self._saver = Saver(hass, f"{DOMAIN}.room_{entry.entry_id}", self._as_dict)
 
@@ -401,7 +417,7 @@ class RoomController:
                 freeze = any(t.busy for t in self.trvs.values())
                 demand = self.regulator.update(now, room, self.target, self.outdoor_ahead, settings, freeze)
         else:
-            frost = float(self.options[CONF_FROST_C])
+            frost = global_frost(self.hass)
             if room is None:
                 self.frost_active = False
             elif room < frost:
@@ -507,9 +523,9 @@ class RoomController:
         self.options[CONF_TRVS] = trvs
         self.hass.config_entries.async_update_entry(self.entry, options={**self.entry.options, CONF_TRVS: trvs})
 
-    def apply_options(self, options: dict[str, Any]) -> None:
+    def apply_options(self) -> None:
         """Options changed without a reload (preset temperatures, limits)."""
-        self.options = {**DEFAULT_OPTIONS, **options}
+        self.options = room_options(self.hass, self.entry)
         for cfg in self.options.get(CONF_TRVS, []):
             trv = self.trvs.get(trv_key(self.entry.entry_id, cfg[CONF_TRV]))
             if trv is not None:

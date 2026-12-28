@@ -125,6 +125,20 @@ async def test_frost_protection(hass: HomeAssistant, freezer):
     assert room.demand == 0.0 and not room.frost_active
 
 
+async def test_frost_temperature_from_global_settings(hass: HomeAssistant, freezer):
+    from .helpers import add_global
+
+    glob = add_global(hass)
+    hass.config_entries.async_update_entry(glob, options={"frost_temperature": 10.0})
+    entry = await setup_room(hass)
+    room = entry.runtime_data
+    follow_writes(hass)
+    room.set_hvac_mode("off")
+    set_room(hass, 9.5)
+    await tick(hass, freezer, 5)
+    assert room.frost_active
+
+
 async def test_room_sensor_unavailable(hass: HomeAssistant, freezer):
     """Scenarios: Sensor battery empty; Sensor back."""
     entry = await setup_room(hass)

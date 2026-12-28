@@ -36,11 +36,15 @@ from .const import (
     CONF_USE_OUTDOOR,
     CONF_WEATHER,
     CONFIG_VERSION,
+    CONF_FROST_C,
+    DEFAULT_FROST_C,
     DEFAULT_LIMIT,
     DOMAIN,
     EXPERT_DEFAULTS,
     EXPERT_OPTIONAL,
     EXPERT_SECTIONS,
+    GLOBAL_DEFAULTS,
+    GLOBAL_SECTIONS,
     KIND_GLOBAL,
     PRESETS,
 )
@@ -60,6 +64,7 @@ def _num(min_v: float, max_v: float, step: float, unit: str | None = None) -> se
     return selector.NumberSelector(config)
 
 
+FROST_SELECTOR = _num(3, 12, 0.5, "°C")
 LIMIT_SELECTOR = _num(20, 60, 0.5, "°C")
 CRACK_SELECTOR = _num(0, 99, 1, "%")
 TEMP_SELECTOR = _num(5, 30, 0.5, "°C")
@@ -73,7 +78,7 @@ PRESET_SELECTOR = selector.SelectSelector(
     selector.SelectSelectorConfig(options=PRESETS, translation_key="preset", mode=selector.SelectSelectorMode.DROPDOWN)
 )
 
-# Expert field selectors.
+# Selectors of the expert sections and the global sections.
 EXPERT_SELECTORS: dict[str, Any] = {
     "closed_offset": _num(0, 10, 1, "%"),
     "open_span": _num(0, 60, 1, "%"),
@@ -103,7 +108,6 @@ EXPERT_SELECTORS: dict[str, Any] = {
     "ko": _num(0, 10, 0.1, "%/K"),
     "forecast_hours": _num(0, 12, 1, "h"),
     "fallback_demand": _num(0, 100, 1, "%"),
-    "frost_temperature": _num(3, 12, 0.5, "°C"),
     "default_slope": _num(0.1, 10, 0.1, "°C/h"),
     "default_dead_time": _num(0, 120, 1, "min"),
     "preheat_margin": _num(0, 60, 1, "min"),
@@ -135,17 +139,29 @@ def _name(hass: HomeAssistant, entity_id: str) -> str:
     return (state.name if state is not None else None) or entity_id
 
 
-def _global_schema(current: dict[str, Any]) -> vol.Schema:
+def _global_schema(options: dict[str, Any]) -> vol.Schema:
+    current = {**GLOBAL_DEFAULTS, **options}
     return vol.Schema(
         {
             vol.Optional(key, description={"suggested_value": current.get(key)}): sel
             for key, sel in ((CONF_OUTDOOR_SENSOR, TEMP_SENSOR), (CONF_WEATHER, WEATHER_SELECTOR))
         }
+        | {vol.Required(CONF_FROST_C, default=current.get(CONF_FROST_C, DEFAULT_FROST_C)): FROST_SELECTOR}
+        | {
+            vol.Required(name): section(
+                vol.Schema({vol.Required(k, default=current[k]): EXPERT_SELECTORS[k] for k in defaults}),
+                {"collapsed": True},
+            )
+            for name, defaults in GLOBAL_SECTIONS.items()
+        }
     )
 
 
 def _global_options(user_input: dict[str, Any]) -> dict[str, Any]:
-    return {k: user_input[k] for k in (CONF_OUTDOOR_SENSOR, CONF_WEATHER) if user_input.get(k)}
+    options = {k: user_input[k] for k in (CONF_OUTDOOR_SENSOR, CONF_WEATHER, CONF_FROST_C) if user_input.get(k)}
+    for name in GLOBAL_SECTIONS:
+        options.update(user_input.get(name) or {})
+    return options
 
 
 def _global_errors(hass: HomeAssistant, user_input: dict[str, Any]) -> dict[str, str]:
@@ -193,8 +209,10 @@ class _TrvSteps:
             self._done.append(self._current)
             self._pending.pop(0)
             return await self._next_trv()
+        # The room's next TRV starts with the limit just entered.
+        limit = self._done[-1][CONF_LIMIT] if self._done else DEFAULT_LIMIT
         fields: dict[Any, Any] = {
-            vol.Required(CONF_LIMIT, default=DEFAULT_LIMIT): LIMIT_SELECTOR,
+            vol.Required(CONF_LIMIT, default=limit): LIMIT_SELECTOR,
             vol.Optional(CONF_CRACK): CRACK_SELECTOR,
         }
         if missing:
@@ -225,7 +243,10 @@ class RoomConfigFlow(_TrvSteps, ConfigFlow, domain=DOMAIN):
         return RoomOptionsFlow()
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="user", menu_options=["room", "global_settings"])
+        """Global settings are offered until they exist; after that, adding goes straight to a room."""
+        if any(e.data.get(CONF_KIND) == KIND_GLOBAL for e in self._async_current_entries()):
+            return await self.async_step_room()
+        return self.async_show_menu(step_id="user", menu_options=["global_settings", "room"])
 
     async def async_step_global_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """The one global settings entry: the outdoor sensor and weather shared by all rooms."""
@@ -237,7 +258,7 @@ class RoomConfigFlow(_TrvSteps, ConfigFlow, domain=DOMAIN):
                 title="Global settings", data={CONF_KIND: KIND_GLOBAL}, options=_global_options(user_input)
             )
         return self.async_show_form(
-            step_id="global_settings", data_schema=_global_schema(user_input or {}), errors=errors
+            step_id="global_settings", data_schema=_global_schema(_global_options(user_input or {})), errors=errors
         )
 
     async def async_step_room(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -311,7 +332,7 @@ class RoomOptionsFlow(_TrvSteps, OptionsFlow):
         errors = _global_errors(self.hass, user_input or {})
         if user_input is not None and not errors:
             return self.async_create_entry(data=_global_options(user_input))
-        current = self._options if user_input is None else user_input
+        current = self._options if user_input is None else _global_options(user_input)
         return self.async_show_form(step_id="global_settings", data_schema=_global_schema(current), errors=errors)
 
     # ---------------------------------------------------------------- basic

@@ -27,6 +27,12 @@ def test_internal_and_unknown_selection():
     assert is_external_sensor("external 2") is True
 
 
+def test_sensor_names_of_newer_trv_models():
+    assert is_external_sensor("local_temperature") is False
+    assert is_external_sensor("remote_source_offline") is False
+    assert is_external_sensor("remote_temperature") is True
+
+
 def test_offset_recorded_for_change_detection():
     a = OnboardReading.from_states(22.0, -1.0, "internal")
     b = OnboardReading.from_states(22.0, -2.0, "internal")

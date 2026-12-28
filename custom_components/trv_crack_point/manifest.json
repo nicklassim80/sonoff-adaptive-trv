@@ -10,9 +10,9 @@
   "config_flow": true,
   "dependencies": [],
   "documentation": "https://github.com/nicklassim80/sonoff-adaptive-trv",
-  "integration_type": "helper",
+  "integration_type": "hub",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/nicklassim80/sonoff-adaptive-trv/issues",
   "requirements": [],
-  "version": "0.3.0"
+  "version": "0.3.1"
 }

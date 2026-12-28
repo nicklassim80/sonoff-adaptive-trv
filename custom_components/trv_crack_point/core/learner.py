@@ -102,9 +102,12 @@ class Learner:
         crack: int | None = None,
         settings: LearnerSettings | None = None,
         calibrated: bool = True,
+        suggested: bool = False,
     ) -> None:
         self.expected = expected
         self.calibrated = calibrated
+        # The user's guess from setup, not checked yet: calibrate around it before searching widely.
+        self.suggested = suggested
         self.crack = expected if crack is None else crack
         self.settings = settings or LearnerSettings()
         self.leak_count = 0
@@ -182,6 +185,7 @@ class Learner:
         value = max(0, min(99, int(value)))
         self.expected = value
         self.calibrated = True
+        self.suggested = False
         self.bound_reached = False
         if value == self.crack:
             self.reset_evidence()
@@ -334,6 +338,7 @@ class Learner:
             "expected": self.expected,
             "crack": self.crack,
             "calibrated": self.calibrated,
+            "suggested": self.suggested,
             "leak_count": self.leak_count,
             "dead_count": self.dead_count,
             "last_change_at": self.last_change_at,
@@ -349,6 +354,7 @@ class Learner:
     ) -> "Learner":
         # Stored before auto-calibration existed: the crack point came from the user, keep it.
         learner = cls(int(data["expected"]), int(data["crack"]), settings, bool(data.get("calibrated", True)))
+        learner.suggested = bool(data.get("suggested", False))
         learner.leak_count = int(data.get("leak_count", 0))
         learner.dead_count = int(data.get("dead_count", 0))
         learner.last_change_at = data.get("last_change_at")

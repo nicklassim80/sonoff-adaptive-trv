@@ -142,7 +142,7 @@ Learning SHALL run only when the learning switch is on, the owning thermostat is
 - **THEN** the crack point changes only through manual input or active calibration
 
 ### Requirement: Active calibration
-A calibration SHALL take over the valve, hold a start opening for the settle time so the cover cools, then raise it by 1 per hold until flow or the top opening. The first opening with flow becomes the crack point and learning centre, marked calibrated. A **check** (crack point calibrated) runs from crack point − 2 to crack point + learning range; a **search** (not calibrated) from 10 % to 40 %.
+A calibration SHALL take over the valve, close it fully until the radiator has cooled (under 0.2 K colder in 20 minutes, at most the settle time), then open it to a start opening and raise it by 1 per hold until flow or the top opening. The first opening with flow becomes the crack point and learning centre, marked calibrated. A **check** (crack point calibrated) runs from crack point − 2 to crack point + learning range; a **search** (not calibrated) from 5 % to 40 %.
 
 #### Scenario: Successful check
 - **GIVEN** calibrated crack point 21 and the room below target
@@ -157,13 +157,21 @@ A calibration SHALL take over the valve, hold a start opening for the settle tim
 - **WHEN** no hold of a search up to 40 % shows flow
 - **THEN** the crack point is unchanged, a repair issue is raised, normal mapping resumes and the next automatic search waits 24 hours
 
+### Requirement: Crack point below the start opening
+When the start opening of a calibration shows flow and is above 1 %, the valve MUST close to cool again and start 5 lower, at 1 % at the lowest.
+
+#### Scenario: Crack point below the search start
+- **GIVEN** a TRV whose water starts to flow at 3 %
+- **WHEN** a search shows flow at its start opening of 5 %
+- **THEN** the valve closes to cool, the search goes on from 1 % and finds crack point 3
+
 ### Requirement: Automatic calibration
 While the crack point is not calibrated, the integration SHALL start a search calibration by itself as soon as the learning switch is on, the thermostat is heating with the room below target, the raw onboard temperature is available, no recalibration is running and a configured heat source is on. Until then the provisional crack point drives the mapping and learning is paused. Setting the crack point by hand SHALL count as calibrated and cancel a running calibration.
 
 #### Scenario: New TRV
 - **GIVEN** a TRV just set up, with the room above target
 - **WHEN** the room falls below target while heating
-- **THEN** a search starts at 10 % and its result becomes the crack point and learning centre
+- **THEN** a search starts at 5 % and its result becomes the crack point and learning centre
 
 #### Scenario: Search stopped by the user
 - **WHEN** the user presses the calibration button during an automatic search
