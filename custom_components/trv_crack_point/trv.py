@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, Event, State, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.util import dt as dt_util
@@ -102,6 +103,7 @@ _LOGGER = logging.getLogger(__name__)
 
 AUTO_RETRY_NO_FLOW_S = 24 * 3600
 AUTO_RETRY_ABORTED_S = 3600
+RESUME_WAIT_S = 10 * 60  # after a restart, for Zigbee2MQTT to report the TRV again
 RANGE_WARM_K = 2.0  # onboard at least this far above the room: the radiator really gets hot water
 
 
@@ -163,6 +165,7 @@ class TrvController:
         self.calibration: Calibration | None = None
         self.calibration_note: str | None = None
         self.calibration_auto = False
+        self._resume_until: float | None = None  # a stored calibration waits for the TRV's states until then
         self.auto_retry_at: float | None = None
         self.recalibrating = False
         self.exercising: str | None = None
@@ -250,6 +253,13 @@ class TrvController:
             self.range = ValveRange.from_dict(stored.get("range"))
             self.learning_on = bool(stored.get("learning_on", True))
             self.auto_retry_at = stored.get("auto_retry_at")
+            self.calibration = Calibration.from_dict(stored.get("calibration"), self._calibration_settings())
+            if self.calibration is not None:
+                self.calibration_auto = bool(stored.get("calibration_auto"))
+                self.calibration_note = "waiting for the TRV after a restart"
+                self._resume_until = self._now() + RESUME_WAIT_S
+                if self.calibration_auto:
+                    self.room.may_start_search(self)  # keep its turn
             sp = stored.get("sent_setpoint")
             self._sent_setpoint = float(sp) if sp is not None else None
         tracked = [e for e in (self.trv, self.opening_entity, self.closing_entity, self.calibration_entity, self.sensor_select_entity) if e]
@@ -424,6 +434,8 @@ class TrvController:
         self.calibration = Calibration(centre, self._now(), self._calibration_settings())
         self.calibration_auto = auto
         self.calibration_note = "running"
+        self._resume_until = None
+        self._save()
         kind = "searching for the crack point" if self.calibration.search else "checking the crack point"
         self._log(
             f"{'automatic ' if auto else ''}calibration started ({kind}): valve closed to cool, then "
@@ -437,6 +449,7 @@ class TrvController:
         auto = self.calibration_auto
         self.calibration = None
         self.calibration_note = note
+        self._save()
         self._log(f"calibration {note}")
         if auto:
             self.room.search_ended(self)
@@ -467,6 +480,24 @@ class TrvController:
         self.auto_retry_at = None
         self._start_calibration(auto=True)
 
+    def _resume_calibration(self, now: float, raw: float | None) -> bool:
+        """Go on with a calibration from before a restart; False while the TRV's states are not back."""
+        assert self.calibration is not None and self._resume_until is not None
+        if (raw is None or not self.trv_available) and now < self._resume_until:
+            return False
+        self._resume_until = None
+        self.calibration_note = "running"
+        opening = self.calibration.opening
+        if self.calibration.resume(now):
+            self._log(f"calibration goes on after the restart at {opening} %")
+        else:
+            self._log(
+                "calibration goes on after a long restart: valve closed to cool, "
+                f"then from {self.calibration.start_opening} %"
+            )
+        self._save()
+        return True
+
     @callback
     def evaluate(self, observe: bool) -> None:
         """Run one step. `observe` once per minute (room tick): learning and calibration advance."""
@@ -480,10 +511,15 @@ class TrvController:
 
         if observe:
             self._keep_window_detection_off(now)
-            self._maybe_auto_calibrate(now)
+        self._maybe_auto_calibrate(now)  # at once, so a new TRV closes without opening first
 
         if self.calibration is not None and self.calibration.active:
+            if self._resume_until is not None and not self._resume_calibration(now, raw):
+                self.mapped = self.applied = self.calibration.opening
+                self.notify()
+                return
             if observe:
+                step = (self.calibration.phase, self.calibration.opening, self.calibration.start_opening)
                 start = self.calibration.start_opening
                 waited = self.calibration.waiting_since is not None
                 in_place = self._valve_at(self.calibration.opening)
@@ -502,6 +538,11 @@ class TrvController:
                     )
                 if outcome is not None:
                     self._finish_calibration(outcome)
+                elif step != (self.calibration.phase, self.calibration.opening, self.calibration.start_opening):
+                    if self.calibration.opening > step[1]:
+                        why = f"no flow at {step[1]} %" if step[1] else "the radiator has cooled"
+                        self._log(f"{why} (onboard {raw:.1f} °C): valve opens to {self.calibration.opening} %")
+                    self._save()
             if self.calibration is not None and self.calibration.active:
                 self.mapped = self.applied = self.calibration.opening
                 self._write(self.applied, now, MOVE_CALIBRATION)
@@ -661,7 +702,9 @@ class TrvController:
         self._save()
 
     def _log(self, message: str) -> None:
-        self.room.log(message, source=self.name, entity_id=self.trv)
+        # On our own device page, where the crack point is; the TRV itself until the entity exists.
+        own = er.async_get(self.hass).async_get_entity_id("sensor", DOMAIN, f"{self.key}_learning_status")
+        self.room.log(message, source=self.name, entity_id=own or self.trv)
 
     # ------------------------------------------------------------------ exercise
 
@@ -932,6 +975,8 @@ class TrvController:
             "range": self.range.to_dict(),
             "learning_on": self.learning_on,
             "auto_retry_at": self.auto_retry_at,
+            "calibration": self.calibration.to_dict() if self.calibration and self.calibration.active else None,
+            "calibration_auto": self.calibration_auto,
             "sent_setpoint": self._sent_setpoint,
         }
 

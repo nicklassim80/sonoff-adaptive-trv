@@ -205,3 +205,54 @@ def test_limit_while_the_valve_is_unconfirmed_aborts_without_a_result():
         cal.tick(m * MIN, 22.0, LIMIT)
     outcome = cal.tick(21 * MIN, LIMIT, LIMIT, in_place=False)
     assert outcome.result == RESULT_ABORTED and outcome.crack is None
+
+
+def _to_stepping(cal, opening, t=0.0, temp=22.0):
+    while not (cal.phase == "stepping" and cal.opening == opening):
+        cal.tick(t, temp, LIMIT)
+        t += MIN
+    return t
+
+
+def _restart(cal):
+    import json
+
+    return Calibration.from_dict(json.loads(json.dumps(cal.to_dict())))
+
+
+def test_short_restart_keeps_the_clock():
+    cal = Calibration(18, 0.0)
+    t = _to_stepping(cal, 17)
+    began = cal.step_start
+    for _ in range(20):
+        cal.tick(t, 22.0, LIMIT)
+        t += MIN
+    cal = _restart(cal)
+    assert cal.resume(t + 5 * MIN) and cal.step_start == began and cal.opening == 17
+    assert cal.tick(began + 30 * MIN, 23.2, LIMIT).crack == 17
+
+
+def test_short_restart_while_cooling():
+    cal = Calibration(18, 0.0)
+    for i in range(15):
+        cal.tick(i * MIN, 22.0, LIMIT)
+    cal = _restart(cal)
+    assert cal.resume(18 * MIN)
+    cal.tick(20 * MIN, 22.0, LIMIT)
+    assert cal.phase == "stepping" and cal.opening == 16
+
+
+def test_long_outage_cools_and_goes_on_where_it_was():
+    cal = Calibration(18, 0.0)
+    t = _to_stepping(cal, 18) + 120 * MIN
+    cal = _restart(cal)
+    assert not cal.resume(t) and cal.opening == 0
+    outcome, openings = run(cal, flow_at=18, t=t)
+    assert openings == [18] and outcome.crack == 18  # 17 was dry before the outage
+
+
+def test_nothing_to_resume():
+    assert Calibration.from_dict(None) is None
+    cal = Calibration(18, 0.0)
+    cal.cancel()
+    assert Calibration.from_dict(cal.to_dict()) is None

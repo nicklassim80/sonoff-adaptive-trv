@@ -11,6 +11,9 @@ closes and cools again, and a new pass starts `LOWER_STEP` further down.
 A phase only counts while the TRV reports the commanded opening: until then its clock starts over,
 so a TRV that does not answer is not mistaken for a cold radiator or a valve without flow.
 
+It survives a restart: the TRV keeps its opening meanwhile, so after a short gap the clocks simply go
+on. After a longer one the radiator cools first, and stepping goes on from the opening it had reached.
+
 Two kinds:
 - a *check* around a known crack point C: from C - 2 up until flow, at most `search_max`.
   Below C - 2 is not searched after no flow: an opening under a dry one is dry too;
@@ -21,6 +24,7 @@ Two kinds:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 SETTLING = "settling"
 STEPPING = "stepping"
@@ -31,6 +35,7 @@ LOWEST_START = 1
 COOL_WINDOW_S = 20 * 60  # cooled when the temperature fell less than COOL_DROP_K in this time
 COOL_DROP_K = 0.2
 VALVE_WAIT_S = 30 * 60  # give up when the TRV has not reported the commanded opening for this long
+RESUME_GAP_S = 15 * 60  # a restart no longer than this does not disturb the measurement
 
 RESULT_FOUND = "found"
 RESULT_NO_FLOW = "no_flow"
@@ -87,6 +92,8 @@ class Calibration:
             self.start_opening = max(0, expected - 2)
             self.max_opening = min(99, max(expected + self.settings.learning_range, self.settings.search_max))
         self.flow_at: int | None = None  # flow seen here at the start of an earlier pass
+        self.dry_at: int | None = None  # highest opening judged without flow
+        self.last_tick = now
         self.waiting_since: float | None = None  # the TRV does not report the commanded opening
         self._settle(now)
         self.outcome: CalibrationOutcome | None = None
@@ -111,6 +118,36 @@ class Calibration:
     def active(self) -> bool:
         return self.phase != DONE
 
+    def resume(self, now: float) -> bool:
+        """Go on after a restart; False if it took so long that the radiator must cool again."""
+        self.waiting_since = None
+        if 0 <= now - self.last_tick <= RESUME_GAP_S:
+            return True
+        if self.phase == STEPPING:
+            self.start_opening = self.opening
+        self._settle(now)
+        return False
+
+    _STORED = (
+        "expected", "start_opening", "max_opening", "flow_at", "dry_at", "last_tick",
+        "phase", "opening", "step_start", "step_start_temp",
+    )  # fmt: skip
+
+    def to_dict(self) -> dict[str, Any]:
+        cool = list(self._cool_from) if self._cool_from is not None else None
+        return {**{key: getattr(self, key) for key in self._STORED}, "cool_from": cool}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None, settings: CalibrationSettings | None = None) -> "Calibration | None":
+        """A running calibration from storage, or None. Call `resume` before the first tick."""
+        if not data or data.get("phase") not in (SETTLING, STEPPING):
+            return None
+        cal = cls(data["expected"], data["last_tick"], settings)
+        for key in cls._STORED:
+            setattr(cal, key, data[key])
+        cal._cool_from = tuple(data["cool_from"]) if data["cool_from"] else None
+        return cal
+
     def cancel(self) -> CalibrationOutcome:
         return self._finish(RESULT_CANCELLED)
 
@@ -134,6 +171,7 @@ class Calibration:
             return self.outcome
         if raw is None:
             return self._finish(RESULT_ABORTED, reason="onboard temperature unavailable")
+        self.last_tick = now
 
         if not in_place:
             return self._wait(now, raw, limit)
@@ -158,6 +196,7 @@ class Calibration:
             return self._flow(now)
         if self.opening >= self.max_opening:
             return self._finish(RESULT_NO_FLOW)
+        self.dry_at = self.opening
         self.opening += 1
         if self.opening == self.flow_at:  # an earlier pass already saw flow here
             return self._finish(RESULT_FOUND, crack=self.opening)
@@ -166,7 +205,7 @@ class Calibration:
         return None
 
     def _flow(self, now: float) -> CalibrationOutcome | None:
-        if self.opening > self.start_opening or self.opening <= LOWEST_START:
+        if self.dry_at == self.opening - 1 or self.opening <= LOWEST_START:
             return self._finish(RESULT_FOUND, crack=self.opening)
         self.flow_at = self.opening
         self.start_opening = max(LOWEST_START, self.opening - LOWER_STEP)

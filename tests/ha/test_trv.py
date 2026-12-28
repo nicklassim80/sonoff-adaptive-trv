@@ -363,3 +363,39 @@ async def test_open_window_detection_is_kept_off(hass: HomeAssistant, freezer):
     await tick(hass, freezer, 10)
     assert len(calls) == 2
     assert trv_of(entry, B)._window_off_at is None
+
+
+async def test_calibration_goes_on_after_a_restart(hass: HomeAssistant, freezer):
+    """Scenario: Short restart, with the TRV's states back a little later."""
+    calls = follow_writes(hass)
+    entry = await setup_room(hass, calibrated=False, cracks={A: 18}, onboard=21.0)
+    assert trv_of(entry).calibration is not None
+    assert openings(calls) == [0]  # closed at once, never opened first
+    await tick(hass, freezer, 22)
+    assert trv_of(entry).applied == 16
+    await tick(hass, freezer, 10)
+    began = trv_of(entry).calibration.step_start
+    calls.clear()
+    events = async_capture_events(hass, "logbook_entry")
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.states.async_set(OPENING, "unavailable")
+    hass.states.async_set(CLOSING, "unavailable")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    c = trv_of(entry)
+    await tick(hass, freezer, 3)
+    assert c.calibration is not None and c.calibration_note == "waiting for the TRV after a restart"
+    assert entry.runtime_data.searching_key == c.key
+    hass.states.async_set(OPENING, "16")
+    hass.states.async_set(CLOSING, "84")
+    await tick(hass, freezer, 1)
+    assert c.calibration.opening == 16 and c.calibration.step_start == began and c.calibration_note == "running"
+    assert openings(calls) == []  # the valve was left alone
+    while c._now() - began < 29 * 60:
+        await tick(hass, freezer, 1)
+    assert c.applied == 16
+    await tick(hass, freezer, 1)  # 30 minutes after the hold began, before the restart
+    assert c.applied == 17
+    steps = [e.data for e in events if "no flow at 16 %" in e.data["message"]]
+    assert len(steps) == 1 and steps[0]["entity_id"] == A.ours("sensor", "learning_status")

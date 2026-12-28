@@ -168,6 +168,19 @@ Cooling and hold times SHALL only count while the TRV reports the commanded open
 - **WHEN** the TRV has not reported the commanded opening for 30 minutes
 - **THEN** the calibration stops, the crack point is unchanged and a repair issue names the TRV
 
+### Requirement: Calibration survives a restart
+A running calibration SHALL be stored and go on after a restart of Home Assistant or a reload. After a gap of up to 15 minutes its clocks go on; after a longer one the valve MUST close to cool first, and stepping goes on from the opening it had reached. It SHALL wait up to 10 minutes for the TRV's states. A new TRV due for calibration MUST close without opening first.
+
+#### Scenario: Short restart
+- **GIVEN** a calibration that has held 16 % for 20 minutes
+- **WHEN** Home Assistant restarts within 5 minutes
+- **THEN** the hold at 16 % goes on and is judged 30 minutes after it began
+
+#### Scenario: Long outage
+- **GIVEN** a calibration at 18 % without flow at 17 %
+- **WHEN** Home Assistant is back after 2 hours
+- **THEN** the valve closes to cool and stepping goes on from 18 %
+
 ### Requirement: Open window detection off
 The integration SHALL turn off the open window detection of every TRV in a room when it is on, and retry at the write retry interval.
 
