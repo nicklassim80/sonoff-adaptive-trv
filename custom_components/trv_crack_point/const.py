@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 DOMAIN: Final = "trv_crack_point"
-PLATFORMS: Final = ["climate", "number", "sensor", "switch", "button"]
+PLATFORMS: Final = ["binary_sensor", "climate", "number", "sensor", "switch", "button"]
 CONFIG_VERSION: Final = 2
 CONFIG_MINOR_VERSION: Final = 2  # 2: a room stores only its own preset temperatures
 
@@ -70,6 +70,12 @@ CONF_KO: Final = "ko"
 CONF_FORECAST_H: Final = "forecast_hours"
 CONF_FALLBACK_DEMAND: Final = "fallback_demand"
 CONF_FROST_C: Final = "frost_temperature"
+# Open window (global only)
+CONF_WINDOW_ON: Final = "window_detection"
+CONF_WINDOW_DROP_K: Final = "window_drop"
+CONF_WINDOW_PERIOD_MIN: Final = "window_period"
+CONF_WINDOW_PAUSE_MIN: Final = "window_pause"
+CONF_WINDOW_RISE_K: Final = "window_rise"
 # Preheat
 CONF_DEFAULT_SLOPE: Final = "default_slope"
 CONF_DEFAULT_DEAD_MIN: Final = "default_dead_time"
@@ -86,7 +92,7 @@ CONF_DAILY_EXERCISE: Final = "daily_exercise"
 CONF_RETRY_MIN: Final = "retry_minutes"
 CONF_RECAL_DELAY_S: Final = "recalibration_delay_seconds"
 
-DEFAULT_LIMIT: Final = 35.0
+DEFAULT_LIMIT: Final = 30.0
 DEFAULT_FROST_C: Final = 7.0  # global setting
 PRESET_COMFORT: Final = "comfort"
 PRESET_ECO: Final = "eco"
@@ -145,6 +151,13 @@ EXPERT_SECTIONS: Final[dict[str, dict]] = {
 }
 # Fine-tuning shared by all rooms, in the global settings.
 GLOBAL_SECTIONS: Final[dict[str, dict]] = {
+    "window": {
+        CONF_WINDOW_ON: False,
+        CONF_WINDOW_DROP_K: 1.0,
+        CONF_WINDOW_PERIOD_MIN: 10,
+        CONF_WINDOW_PAUSE_MIN: 30,
+        CONF_WINDOW_RISE_K: 0.5,
+    },
     "preheat": {
         CONF_DEFAULT_SLOPE: 1.0,
         CONF_DEFAULT_DEAD_MIN: 15,
@@ -178,6 +191,7 @@ STATUSES: Final = [STATUS_IDLE, STATUS_OBSERVING, STATUS_LIMITING, STATUS_CALIBR
 # Repair issues
 ISSUE_EXTERNAL: Final = "external_sensor"
 ISSUE_NO_FLOW: Final = "calibration_no_flow"
+ISSUE_VALVE: Final = "valve_not_confirmed"
 ISSUE_ROOM_SENSOR: Final = "room_sensor"
 ISSUE_VTHERM_REMOVED: Final = "vtherm_mode_removed"
 

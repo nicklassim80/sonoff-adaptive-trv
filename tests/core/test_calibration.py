@@ -1,6 +1,8 @@
 """specs/crack-point-learning: Active calibration."""
 
 from core.calibration import (
+    REASON_NOT_CONFIRMED,
+    RESULT_ABORTED,
     REFUSE_ROOM_WARM,
     RESULT_CANCELLED,
     RESULT_FOUND,
@@ -37,8 +39,15 @@ def test_successful_calibration():
 
 def test_no_flow_found():
     outcome, openings = run(Calibration(21, 0.0), flow_at=None)
-    assert openings == [19, 20, 21, 22, 23, 24]
+    assert openings == list(range(19, 41))
     assert outcome.result == RESULT_NO_FLOW and outcome.crack is None
+
+
+def test_check_goes_on_upwards_until_flow():
+    """Scenario: Crack point well above the suggestion."""
+    outcome, openings = run(Calibration(17, 0.0), flow_at=27)
+    assert openings == list(range(15, 28))
+    assert outcome.result == RESULT_FOUND and outcome.crack == 27
 
 
 def test_room_too_warm_to_start():
@@ -151,3 +160,48 @@ def test_search_no_flow_up_to_max():
 
 def test_check_is_not_a_search():
     assert not Calibration(21, 0.0).search
+
+
+def test_cooling_waits_for_the_valve():
+    """Scenario: TRV slow to answer."""
+    cal = Calibration(21, 0.0)
+    for m in range(25):  # steady temperature, but the valve is not confirmed closed
+        assert cal.tick(m * MIN, 22.0, LIMIT, in_place=False) is None
+    assert cal.phase == "settling" and cal.waiting_since == 0
+    for m in range(25, 45):  # confirmed: the 20 minutes start now
+        cal.tick(m * MIN, 22.0, LIMIT)
+        assert cal.phase == "settling" and cal.waiting_since is None
+    cal.tick(45 * MIN, 22.0, LIMIT)
+    assert cal.phase == "stepping" and cal.opening == 19
+
+
+def test_hold_starts_over_when_the_valve_was_elsewhere():
+    cal = Calibration(21, 0.0)
+    for m in range(21):
+        cal.tick(m * MIN, 22.0, LIMIT)
+    assert cal.opening == 19
+    for m in range(21, 40):
+        cal.tick(m * MIN, 22.0, LIMIT)
+    cal.tick(40 * MIN, 24.0, LIMIT, in_place=False)  # a rise with the valve elsewhere is no flow at 19
+    for m in range(41, 72):
+        assert cal.tick(m * MIN, 24.0, LIMIT) is None
+    assert cal.opening == 20
+
+
+def test_unconfirmed_valve_aborts():
+    """Scenario: TRV does not answer."""
+    cal = Calibration(21, 0.0)
+    outcome = None
+    m = 0
+    while outcome is None:
+        outcome = cal.tick(m * MIN, 22.0, LIMIT, in_place=False)
+        m += 1
+    assert m == 31 and outcome.result == RESULT_ABORTED and outcome.reason == REASON_NOT_CONFIRMED
+
+
+def test_limit_while_the_valve_is_unconfirmed_aborts_without_a_result():
+    cal = Calibration(21, 0.0)
+    for m in range(21):
+        cal.tick(m * MIN, 22.0, LIMIT)
+    outcome = cal.tick(21 * MIN, LIMIT, LIMIT, in_place=False)
+    assert outcome.result == RESULT_ABORTED and outcome.crack is None

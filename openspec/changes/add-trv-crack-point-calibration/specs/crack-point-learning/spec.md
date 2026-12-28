@@ -142,7 +142,7 @@ Learning SHALL run only when the learning switch is on, the owning thermostat is
 - **THEN** the crack point changes only through manual input or active calibration
 
 ### Requirement: Active calibration
-A calibration SHALL take over the valve, close it fully until the radiator has cooled (under 0.2 K colder in 20 minutes, at most the settle time), then open it to a start opening and raise it by 1 per hold until flow or the top opening. The first opening with flow becomes the crack point and learning centre, marked calibrated. A **check** (crack point calibrated) runs from crack point − 2 to crack point + learning range; a **search** (not calibrated) from 5 % to 40 %.
+A calibration SHALL take over the valve, close it fully until the radiator has cooled (under 0.2 K colder in 20 minutes, at most the settle time), then open it to a start opening and raise it by 1 per hold until flow or the top opening. The first opening with flow becomes the crack point and learning centre, marked calibrated. A **check** (crack point calibrated) runs from crack point − 2 up to 40 %; a **search** (not calibrated) from 5 % to 40 %.
 
 #### Scenario: Successful check
 - **GIVEN** calibrated crack point 21 and the room below target
@@ -150,12 +150,30 @@ A calibration SHALL take over the valve, close it fully until the radiator has c
 - **THEN** the crack point becomes 22, the learning bounds re-centre on 22 and normal mapping resumes
 
 #### Scenario: Check finds no flow
-- **WHEN** no hold of a check up to its top opening shows flow
-- **THEN** the crack point is marked not calibrated and a search follows
+- **WHEN** no hold of a check up to 40 % shows flow
+- **THEN** the crack point is marked not calibrated, a repair issue is raised and the next automatic search waits 24 hours
 
 #### Scenario: Search finds no flow
 - **WHEN** no hold of a search up to 40 % shows flow
 - **THEN** the crack point is unchanged, a repair issue is raised, normal mapping resumes and the next automatic search waits 24 hours
+
+### Requirement: Calibration waits for the valve
+Cooling and hold times SHALL only count while the TRV reports the commanded opening; otherwise the phase MUST start over once it does. After 30 minutes without it, the calibration MUST stop without a result and raise a repair issue, and an automatic one retries after an hour.
+
+#### Scenario: TRV slow to answer
+- **GIVEN** a calibration that closed the valve, and a TRV that reports the closed position 10 minutes later
+- **THEN** the cooling time starts when the TRV reports it
+
+#### Scenario: TRV does not answer
+- **WHEN** the TRV has not reported the commanded opening for 30 minutes
+- **THEN** the calibration stops, the crack point is unchanged and a repair issue names the TRV
+
+### Requirement: Open window detection off
+The integration SHALL turn off the open window detection of every TRV in a room when it is on, and retry at the write retry interval.
+
+#### Scenario: Window detection on
+- **WHEN** a TRV with its open window switch on is added to a room
+- **THEN** the switch is turned off within a minute or two
 
 ### Requirement: Crack point below the start opening
 When the start opening of a calibration shows flow and is above 1 %, the valve MUST close to cool again and start 5 lower, at 1 % at the lowest.
@@ -215,4 +233,3 @@ Every logbook message, limiting start and end, calibration start and result, a p
 #### Scenario: VTherm log collector not available
 - **WHEN** VTherm's log collector cannot be loaded
 - **THEN** no error is raised and the logbook entry is still written
-

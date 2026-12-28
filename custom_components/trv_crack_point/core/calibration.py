@@ -8,8 +8,12 @@ step up. Reaching the top opening without flow ends with no result.
 Flow at the start opening itself only says that the crack point is there or lower. The valve then
 closes and cools again, and a new pass starts `LOWER_STEP` further down.
 
+A phase only counts while the TRV reports the commanded opening: until then its clock starts over,
+so a TRV that does not answer is not mistaken for a cold radiator or a valve without flow.
+
 Two kinds:
-- a *check* around a known crack point C: from C - 2 up to C + learning range;
+- a *check* around a known crack point C: from C - 2 up until flow, at most `search_max`.
+  Below C - 2 is not searched after no flow: an opening under a dry one is dry too;
 - a *search* when no crack point is known (new TRV, or learning drifted to its bound): from
   `search_start` up to `search_max` (defaults 5..40 %), so no expected value is needed.
 """
@@ -26,11 +30,14 @@ LOWER_STEP = 5  # how much lower the next pass starts after flow at the start op
 LOWEST_START = 1
 COOL_WINDOW_S = 20 * 60  # cooled when the temperature fell less than COOL_DROP_K in this time
 COOL_DROP_K = 0.2
+VALVE_WAIT_S = 30 * 60  # give up when the TRV has not reported the commanded opening for this long
 
 RESULT_FOUND = "found"
 RESULT_NO_FLOW = "no_flow"
 RESULT_CANCELLED = "cancelled"
 RESULT_ABORTED = "aborted"
+
+REASON_NOT_CONFIRMED = "the TRV did not confirm its valve opening"
 
 REFUSE_ROOM_WARM = "room at or above target"
 REFUSE_NO_TEMPS = "room or target temperature unavailable"
@@ -78,8 +85,9 @@ class Calibration:
             self.max_opening = min(99, max(self.start_opening, self.settings.search_max))
         else:
             self.start_opening = max(0, expected - 2)
-            self.max_opening = min(99, expected + self.settings.learning_range)
+            self.max_opening = min(99, max(expected + self.settings.learning_range, self.settings.search_max))
         self.flow_at: int | None = None  # flow seen here at the start of an earlier pass
+        self.waiting_since: float | None = None  # the TRV does not report the commanded opening
         self._settle(now)
         self.outcome: CalibrationOutcome | None = None
 
@@ -106,12 +114,30 @@ class Calibration:
     def cancel(self) -> CalibrationOutcome:
         return self._finish(RESULT_CANCELLED)
 
-    def tick(self, now: float, raw: float | None, limit: float) -> CalibrationOutcome | None:
-        """Advance; returns an outcome when calibration ends."""
+    def _wait(self, now: float, raw: float, limit: float) -> CalibrationOutcome | None:
+        """The valve is not (known to be) where it should be: start the phase over once it is."""
+        if self.waiting_since is None:
+            self.waiting_since = now
+        self.step_start = now
+        self.step_start_temp = None
+        self._cool_from = None
+        too_hot = self.phase == STEPPING and raw >= limit  # hand the valve back to the temperature limit
+        if too_hot or now - self.waiting_since >= VALVE_WAIT_S:
+            return self._finish(RESULT_ABORTED, reason=REASON_NOT_CONFIRMED)
+        return None
+
+    def tick(
+        self, now: float, raw: float | None, limit: float, in_place: bool = True
+    ) -> CalibrationOutcome | None:
+        """Advance; returns an outcome when calibration ends. `in_place`: the TRV reports `opening`."""
         if not self.active:
             return self.outcome
         if raw is None:
             return self._finish(RESULT_ABORTED, reason="onboard temperature unavailable")
+
+        if not in_place:
+            return self._wait(now, raw, limit)
+        self.waiting_since = None
 
         st = self.settings
         if self.phase == SETTLING:

@@ -8,6 +8,7 @@ from custom_components.trv_crack_point.const import DOMAIN
 
 from .helpers import (
     A,
+    B,
     CLOSING,
     OPENING,
     SELECT,
@@ -166,7 +167,7 @@ async def test_calibrate_refused_when_room_warm(hass: HomeAssistant):
 async def test_calibration_runs_and_sets_crack(hass: HomeAssistant, freezer):
     entry = await setup_room(hass)
     c = trv_of(entry)
-    calls = async_mock_service(hass, "number", "set_value")
+    calls = follow_writes(hass)
     fix_demand(entry, 50)
     set_onboard(hass, 21.0)
     c.press_calibrate()
@@ -222,7 +223,7 @@ async def test_new_trv_searches_crack_point_by_itself(hass: HomeAssistant, freez
     set_room(hass, 21.2)
     entry = await setup_room(hass, calibrated=False, room=21.2)
     c = trv_of(entry)
-    async_mock_service(hass, "number", "set_value")
+    follow_writes(hass)
     set_onboard(hass, 21.0)
     await tick(hass, freezer, 5)
     assert c.calibration is None and c.gate_reason == "waiting for crack point calibration"
@@ -251,7 +252,7 @@ async def test_suggested_crack_point_is_checked_and_corrected(hass: HomeAssistan
     """Scenario: Crack point entered - used at once, then checked around the suggestion."""
     entry = await setup_room(hass, calibrated=False, cracks={A: 22}, room=21.2)
     c = trv_of(entry)
-    async_mock_service(hass, "number", "set_value")
+    follow_writes(hass)
     set_onboard(hass, 21.0)
     await tick(hass, freezer, 5)
     assert c.learner.crack == 22 and c.calibration is None and not c.learner.calibrated
@@ -267,10 +268,10 @@ async def test_suggested_crack_point_is_checked_and_corrected(hass: HomeAssistan
     assert entry.runtime_data.searching_key is None
 
 
-async def test_wrong_suggestion_leads_to_a_wide_search(hass: HomeAssistant, freezer):
-    """Scenario: Suggested crack point without flow. It also survives a restart as a suggestion."""
+async def test_low_suggestion_goes_on_upwards(hass: HomeAssistant, freezer):
+    """Scenario: Suggested crack point too low. It also survives a restart as a suggestion."""
     entry = await setup_room(hass, calibrated=False, cracks={A: 22}, room=21.2)
-    async_mock_service(hass, "number", "set_value")
+    follow_writes(hass)
     set_onboard(hass, 21.0)
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
@@ -279,16 +280,17 @@ async def test_wrong_suggestion_leads_to_a_wide_search(hass: HomeAssistant, free
 
     set_room(hass, 20.5)
     await tick(hass, freezer, 22)
-    for _ in range(6):  # 20 to 25: no flow
+    for _ in range(7):  # 20 to 26: no flow, and no new start from 5 %
         await _hold(hass, freezer, 0.0)
-    await tick(hass, freezer, 2)
-    assert c.calibration is not None and c.calibration.search and c.calibration.start_opening == 5
+    assert c.calibration.opening == 27 and not c.calibration.search
+    await _hold(hass, freezer, 1.5)
+    assert c.calibration is None and c.learner.calibrated and c.learner.crack == 27
 
 
 async def test_search_no_flow_raises_issue_and_waits(hass: HomeAssistant, freezer):
     entry = await setup_room(hass, calibrated=False)
     c = trv_of(entry)
-    async_mock_service(hass, "number", "set_value")
+    follow_writes(hass)
     set_onboard(hass, 21.0)
     from custom_components.trv_crack_point.core.calibration import CalibrationSettings
 
@@ -319,3 +321,45 @@ async def test_manual_crack_point_cancels_search_and_counts_as_calibrated(hass: 
     c.set_crack_manual(24)
     assert c.calibration is None and c.learner.calibrated and c.learner.bounds == (21, 27)
     assert entry.runtime_data.searching_key is None
+
+
+async def test_calibration_waits_for_the_valve_and_gives_up(hass: HomeAssistant, freezer):
+    """Scenarios: TRV slow to answer; TRV does not answer."""
+    entry = await setup_room(hass)
+    c = trv_of(entry)
+    async_mock_service(hass, "number", "set_value")  # commands never arrive
+    set_onboard(hass, 21.0)
+    c.press_calibrate()
+    for _ in range(25):  # long enough for a steady temperature to look cooled
+        await tick(hass, freezer, 1)
+    assert c.calibration.phase == "settling"
+    assert c.calibration_note == "waiting for the TRV to confirm 0 %"
+    issue = f"valve_not_confirmed_{c.key}"
+    for _ in range(8):
+        await tick(hass, freezer, 1)
+    assert c.calibration is None and c.learner.crack == 21
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue) is not None
+
+    follow_writes(hass)
+    c.press_calibrate()
+    await hass.async_block_till_done()
+    for _ in range(3):
+        await tick(hass, freezer, 1)
+    assert c.calibration_note == "running" and c.calibration.waiting_since is None
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue) is None
+
+
+async def test_open_window_detection_is_kept_off(hass: HomeAssistant, freezer):
+    """Scenario: Window detection on."""
+    entry = await setup_room(hass, (A, B))
+    calls = async_mock_service(hass, "switch", "turn_off")
+    hass.states.async_set(A.window, "on")
+    hass.states.async_set(B.window, "off")
+    await tick(hass, freezer, 2)
+    assert [c.data["entity_id"] for c in calls] == [A.window]  # once, and only where it is on
+    await tick(hass, freezer, 5)
+    assert len(calls) == 2  # still on: tried again after the retry time
+    hass.states.async_set(A.window, "off")
+    await tick(hass, freezer, 10)
+    assert len(calls) == 2
+    assert trv_of(entry, B)._window_off_at is None

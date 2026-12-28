@@ -19,7 +19,7 @@ async def test_room_and_trv_devices(hass: HomeAssistant):
     for e in ours:
         by_device.setdefault(e.device_id, []).append(e.entity_id)
     sizes = sorted(len(v) for v in by_device.values())
-    assert sizes == [7, 10, 10]
+    assert sizes == [8, 10, 10]
     devices = dr.async_get(hass)
     names = sorted(devices.async_get(d).name for d in by_device)
     assert names == ["Living room", "Living room left crack point", "Living room right crack point"]

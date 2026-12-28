@@ -54,6 +54,7 @@ from .const import (
     HEAT_SOURCE_ON_STATES,
     ISSUE_EXTERNAL,
     ISSUE_NO_FLOW,
+    ISSUE_VALVE,
     KNOB_DEBOUNCE_S,
     STATUS_BOUND,
     STATUS_CALIBRATING,
@@ -63,6 +64,7 @@ from .const import (
     STATUS_OBSERVING,
 )
 from .core.calibration import (
+    REASON_NOT_CONFIRMED,
     RESULT_ABORTED,
     RESULT_CANCELLED,
     RESULT_FOUND,
@@ -85,10 +87,12 @@ from .core.mapping import (
     MoveCounter,
     WriteGate,
     apply_cap,
+    pair_reported,
     valve_pair,
 )
 from .core.onboard import OnboardReading
 from .core.valverange import KEPT, NO_GAIN, STARTED, RangeSettings, ValveRange
+from .discovery import discover
 from .saver import Saver
 
 if TYPE_CHECKING:
@@ -170,6 +174,8 @@ class TrvController:
         self._sent_setpoint: float | None = None
         self._setpoint_sent_at: float | None = None
         self._mode_sent_at: float | None = None
+        self.window_switch: str | None = None
+        self._window_off_at: float | None = None
         self._knob_cancel: CALLBACK_TYPE | None = None
 
         self._unsubs: list[Callable[[], None]] = []
@@ -248,6 +254,8 @@ class TrvController:
             self._sent_setpoint = float(sp) if sp is not None else None
         tracked = [e for e in (self.trv, self.opening_entity, self.closing_entity, self.calibration_entity, self.sensor_select_entity) if e]
         self._unsubs.append(async_track_state_change_event(self.hass, tracked, self._on_state_event))
+        found = discover(self.hass, self.trv)
+        self.window_switch = found.open_window if found.open_window not in found.disabled else None
         self.read_onboard()
 
     async def async_stop(self) -> None:
@@ -336,6 +344,8 @@ class TrvController:
             self.evaluate(observe=False)
             return
         reason = refuse_reason(self.room.room_temperature, self.room.target)
+        if self.room.window.open:
+            reason = "open window"
         if reason is not None:
             self.calibration_note = f"not started: {reason}"
             self.notify()
@@ -417,7 +427,7 @@ class TrvController:
         kind = "searching for the crack point" if self.calibration.search else "checking the crack point"
         self._log(
             f"{'automatic ' if auto else ''}calibration started ({kind}): valve closed to cool, then "
-            f"{self.calibration.start_opening} % and up to at most {self.calibration.max_opening} %"
+            f"{self.calibration.start_opening} % and up until water flows, at most {self.calibration.max_opening} %"
         )
         self.learner.restart_hold()
 
@@ -431,6 +441,12 @@ class TrvController:
         if auto:
             self.room.search_ended(self)
 
+    @callback
+    def window_opened(self) -> None:
+        """A cold draught would spoil the measurement. An automatic one starts again after the pause."""
+        if self.calibration is not None and self.calibration.active:
+            self._end_calibration_now("stopped: open window")
+
     def _maybe_auto_calibrate(self, now: float) -> None:
         room, target = self.room.room_temperature, self.room.target
         if (
@@ -441,6 +457,7 @@ class TrvController:
             or (self.calibration is not None and self.calibration.active)
             or (self.auto_retry_at is not None and now < self.auto_retry_at)
             or not self.room.heating
+            or self.room.window.open
             or not self.reading.usable
             or self._heat_source_on() is False
             or refuse_reason(room, target) is not None
@@ -459,15 +476,25 @@ class TrvController:
         now = self._now()
         band = self.band
         raw = self.reading.raw if self.reading.usable else None
-        room, target, heating = self.room.room_temperature, self.room.target, self.room.heating
+        room, target, heating = self.room.room_temperature, self.room.target, self.room.heating and not self.room.window.open
 
         if observe:
+            self._keep_window_detection_off(now)
             self._maybe_auto_calibrate(now)
 
         if self.calibration is not None and self.calibration.active:
             if observe:
                 start = self.calibration.start_opening
-                outcome = self.calibration.tick(now, raw, self.limit)
+                waited = self.calibration.waiting_since is not None
+                in_place = self._valve_at(self.calibration.opening)
+                outcome = self.calibration.tick(now, raw, self.limit, in_place)
+                waiting = outcome is None and self.calibration.waiting_since is not None
+                if waiting != waited and outcome is None:
+                    self.calibration_note = (
+                        f"waiting for the TRV to confirm {self.calibration.opening} %" if waiting else "running"
+                    )
+                if in_place:
+                    self._update_issue(ISSUE_VALVE, False)
                 if self.calibration.start_opening < start:
                     self._log(
                         f"water already flows at {start} %: valve closed to cool, "
@@ -599,7 +626,6 @@ class TrvController:
 
     def _finish_calibration(self, outcome) -> None:
         assert self.calibration is not None
-        searched = self.calibration.search
         auto = self.calibration_auto
         self.calibration = None
         now = self._now()
@@ -610,16 +636,15 @@ class TrvController:
                 self._crack_changed(event.data)
             self.auto_retry_at = None
             self._update_issue(ISSUE_NO_FLOW, False)
-        elif outcome.result == RESULT_NO_FLOW and not searched:
-            self.calibration_note = "no flow near the crack point; searching the whole range next"
-            self.learner.calibrated = self.learner.suggested = False
-            self.auto_retry_at = None
         elif outcome.result == RESULT_NO_FLOW:
             self.calibration_note = "no flow found"
+            self.learner.calibrated = self.learner.suggested = False
             self.auto_retry_at = now + AUTO_RETRY_NO_FLOW_S
             self._update_issue(ISSUE_NO_FLOW, True)
         else:
             self.calibration_note = outcome.reason or outcome.result
+            if outcome.reason == REASON_NOT_CONFIRMED:
+                self._update_issue(ISSUE_VALVE, True)
             if outcome.result == RESULT_ABORTED:
                 self.auto_retry_at = now + AUTO_RETRY_ABORTED_S
             elif outcome.result == RESULT_CANCELLED:
@@ -644,7 +669,7 @@ class TrvController:
     def exercise_tick(self, local, outdoor: float | None) -> str | None:
         """Called every minute by the room; returns the kind of exercise started, if any."""
         now = self._now()
-        busy = self.busy or not self.trv_available or not self.room.exercise_slot_free(self)
+        busy = self.busy or self.room.window.open or not self.trv_available or not self.room.exercise_slot_free(self)
         kind = self.exercise.due(local, now, outdoor, self._exercise_settings(), busy)
         if kind is None:
             self.exercise_note = self._exercise_note()
@@ -762,6 +787,23 @@ class TrvController:
             await self.hass.services.async_call(domain, service, data, blocking=True)
         except Exception:  # noqa: BLE001 - a TRV write failing must not stop the room
             _LOGGER.debug("%s.%s failed for %s", domain, service, self.trv, exc_info=True)
+
+    def _valve_at(self, opening: int) -> bool:
+        """The TRV reports this opening, so the write has arrived."""
+        closing = _float(self.hass.states.get(self.closing_entity)) if self.closing_entity else None
+        return pair_reported(opening, _float(self.hass.states.get(self.opening_entity)), closing)
+
+    def _keep_window_detection_off(self, now: float) -> None:
+        """The TRV would take a cooling radiator for an open window and close the valve by itself."""
+        st = self.hass.states.get(self.window_switch) if self.window_switch else None
+        if st is None or st.state != "on":
+            return
+        if self._window_off_at is not None and now - self._window_off_at < float(self.opt(CONF_RETRY_MIN)) * 60:
+            return
+        if self._window_off_at is None:
+            self._log("the TRV's open window detection turned off")
+        self._window_off_at = now
+        self._spawn(self._call("switch", "turn_off", {"entity_id": self.window_switch}))
 
     def _write(self, opening: int | None, now: float, cause: str) -> None:
         if opening is None or self._writing:

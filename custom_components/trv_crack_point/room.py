@@ -49,6 +49,11 @@ from .const import (
     CONF_SCHEDULERS,
     CONF_TRV,
     CONF_TRVS,
+    CONF_WINDOW_DROP_K,
+    CONF_WINDOW_ON,
+    CONF_WINDOW_PAUSE_MIN,
+    CONF_WINDOW_PERIOD_MIN,
+    CONF_WINDOW_RISE_K,
     DEFAULT_OPTIONS,
     GLOBAL_DEFAULTS,
     PRESET_DEFAULTS,
@@ -64,10 +69,11 @@ from .const import (
     TICK_SECONDS,
 )
 from .core.forecast import Forecast
-from .core.mapping import CAUSE_PREHEAT, CAUSE_REGULATION, CAUSE_SETTING
+from .core.mapping import CAUSE_PREHEAT, CAUSE_REGULATION, CAUSE_SETTING, CAUSE_WINDOW
 from .core.preheat import CycleTracker, PreheatModel, PreheatPlan, PreheatSettings
 from .core.regulation import RegulationSettings, Regulator
 from .core.roomlog import RoomLog
+from .core.window import ENDED, OPENED, WARMER, WindowDetector, WindowSettings
 from .saver import Saver
 from .schedulers import NextChange, action_of, next_change
 from .trv import TrvController
@@ -151,6 +157,7 @@ class RoomController:
         self.model = PreheatModel()
         self.tracker = CycleTracker()
         self.plan = PreheatPlan()
+        self.window = WindowDetector()
         self.roomlog = RoomLog()
 
         self.room_temperature: float | None = None  # live reading, kept 30 min when unavailable
@@ -202,6 +209,17 @@ class RoomController:
             replan_delta_min=o[CONF_REPLAN_MIN],
         )
 
+    @property
+    def window_settings(self) -> WindowSettings:
+        o = self.options
+        return WindowSettings(
+            enabled=bool(o[CONF_WINDOW_ON]),
+            drop_k=float(o[CONF_WINDOW_DROP_K]),
+            period_s=float(o[CONF_WINDOW_PERIOD_MIN]) * 60,
+            pause_s=float(o[CONF_WINDOW_PAUSE_MIN]) * 60,
+            rise_k=float(o[CONF_WINDOW_RISE_K]),
+        )
+
     def preset_temperature(self, preset: str) -> float | None:
         key = PRESET_KEYS.get(preset)
         return float(self.options[key]) if key else None
@@ -227,6 +245,8 @@ class RoomController:
             self.model = PreheatModel.from_dict(stored.get("preheat"))
             self.roomlog = RoomLog.from_dict(stored.get("log"))
             self.frost_active = bool(stored.get("frost_active", False))
+            if self.window_settings.enabled:
+                self.window.until = stored.get("window_until")
         if self.preset != PRESET_NONE:
             self.target = self.preset_temperature(self.preset) or self.target
         for trv in self.trvs.values():
@@ -384,6 +404,7 @@ class RoomController:
         local = dt_util.now()
         for trv in self.trvs.values():
             trv.exercise_tick(local, self.outdoor_reading)
+        self._window_tick(now)
         cycle_s = float(self.options[CONF_CYCLE_MIN]) * 60
         lost = self.room_temperature is None and not self.fallback  # hold time just ran out
         if lost or self._last_cycle_at is None or now - self._last_cycle_at >= cycle_s - 1:
@@ -392,6 +413,33 @@ class RoomController:
             trv.evaluate(observe=True)
         self.roomlog.trim(now)
         self.notify()
+
+    def _window_tick(self, now: float) -> None:
+        """Pause the heating while the room gets cold so fast that a window must be open."""
+        room = self.room_temperature if self.heating and not self.room_stale else None
+        event = self.window.tick(now, room, self.window_settings)
+        if event == OPENED:
+            minutes = self.options[CONF_WINDOW_PAUSE_MIN]
+            self.log(f"open window: the room fell {self.window.drop:.1f} K, heating paused for {minutes:.0f} min")
+            for trv in self.trvs.values():
+                trv.window_opened()
+        elif event == ENDED:
+            self.log("open window: pause over, heating again")
+        elif event == WARMER:
+            self.log("open window: the room gets warmer again, heating again")
+        if event is not None:
+            self._cycle(now, CAUSE_WINDOW)
+
+    def _frost_demand(self, room: float | None) -> float:
+        """Demand while the room is not to be heated: 0, or the fallback demand against frost."""
+        frost = global_frost(self.hass)
+        if room is None:
+            self.frost_active = False
+        elif room < frost:
+            self.frost_active = True
+        elif room >= frost + FROST_HYSTERESIS_K:
+            self.frost_active = False
+        return float(self.options[CONF_FALLBACK_DEMAND]) if self.frost_active else 0.0
 
     # ------------------------------------------------------------------ regulation cycle
 
@@ -411,7 +459,8 @@ class RoomController:
             self.log("room sensor unavailable: fallback demand" if fallback else "room sensor back: regulating")
 
         if self.heating:
-            self.frost_active = False
+            if not self.window.open:
+                self.frost_active = False
             was_preheating = self.plan.active
             self._schedule(now)
             if self.plan.active and not was_preheating:
@@ -419,6 +468,9 @@ class RoomController:
             if self.fallback:
                 demand = float(self.options[CONF_FALLBACK_DEMAND])
                 self.regulator.hold(now, demand)
+            elif self.window.open:
+                demand = self._frost_demand(room)
+                self.regulator.last_at = now
             elif self.plan.active:
                 assert room is not None
                 if room >= self.target - self.preheat_settings.handover_k or (
@@ -438,14 +490,7 @@ class RoomController:
                 freeze = any(t.busy for t in self.trvs.values())
                 demand = self.regulator.update(now, room, self.target, self.outdoor_ahead, settings, freeze)
         else:
-            frost = global_frost(self.hass)
-            if room is None:
-                self.frost_active = False
-            elif room < frost:
-                self.frost_active = True
-            elif room >= frost + FROST_HYSTERESIS_K:
-                self.frost_active = False
-            demand = float(self.options[CONF_FALLBACK_DEMAND]) if self.frost_active else 0.0
+            demand = self._frost_demand(room)
             self.regulator.last_at = now
 
         self.demand = demand
@@ -476,6 +521,7 @@ class RoomController:
             "fallback": self.fallback,
             "frost": self.frost_active,
             "preheat": self.plan.active,
+            "window": self.window.open,
             "trvs": [t.log_line() for t in self.trvs.values()],
         }
 
@@ -489,6 +535,7 @@ class RoomController:
         if mode == self.hvac_mode:
             return
         self.hvac_mode = mode
+        self.window.stop()
         if mode == MODE_OFF and self.plan.active:
             self._end_preheat("thermostat off")
         self.log(f"mode {mode}", source)
@@ -589,6 +636,7 @@ class RoomController:
         if (
             not self.preheat_enabled
             or self.fallback
+            or self.window.open
             or target <= self.target
             or self._skipped_slot == change.at
             or not self.plan.should_start(now, change.at, self.anticipation_min)
@@ -666,7 +714,7 @@ class RoomController:
         self._cycle_invalid = True
 
     def _learn_preheat(self, now: float) -> None:
-        valid = not self.fallback and not self._cycle_invalid and self.heating
+        valid = not self.fallback and not self._cycle_invalid and self.heating and not self.window.open
         valid = valid and all(not t.busy and not t.searching and t.learner.calibrated for t in self.trvs.values())
         self._cycle_invalid = False
         limited = any(t.limited for t in self.trvs.values())
@@ -770,6 +818,7 @@ class RoomController:
             **self.regulator.parts(),
             "fallback": self.fallback,
             "frost_protection": self.frost_active,
+            "open_window": self.window.open,
             "preheating": self.plan.active,
             "searching": searching.name if searching else None,
             "last_log_line": self.roomlog.last,
@@ -814,6 +863,7 @@ class RoomController:
             "target": self.target,
             "preheat_enabled": self.preheat_enabled,
             "frost_active": self.frost_active,
+            "window_until": self.window.until,
             "regulator": self.regulator.to_dict(),
             "preheat": self.model.to_dict(),
             "log": self.roomlog.to_dict(),

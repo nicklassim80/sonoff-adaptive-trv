@@ -25,6 +25,7 @@ from .helpers import (
     setup_room,
     tick,
     trv_of,
+    window_on,
 )
 
 
@@ -352,3 +353,94 @@ async def test_trv_offline_on_first(hass: HomeAssistant, freezer):
     hass.states.async_set(A.opening, "21")
     await tick(hass, freezer, 1)
     assert 100 in openings(calls)
+
+
+# ---------------------------------------------------------------- open window
+
+WINDOW = "binary_sensor.living_room_open_window"
+
+
+async def test_open_window_closes_the_valves_for_a_while(hass: HomeAssistant, freezer):
+    """Scenario: Window opened."""
+    follow_writes(hass)
+    entry = await setup_room(hass, (A, B), room=20.0)
+    window_on(entry)
+    room = entry.runtime_data
+    await tick(hass, freezer, 2)
+    assert room.demand > 0 and hass.states.get(WINDOW).state == "off"
+    set_room(hass, 19.0)
+    await tick(hass, freezer, 1)
+    assert room.demand == 0 and hass.states.get(WINDOW).state == "on"
+    assert [trv_of(entry, t).applied for t in (A, B)] == [20, 20]
+    assert trv_of(entry).gate_reason == "thermostat not heating"
+    room.set_preset("eco")  # a schedule does not end it
+    await tick(hass, freezer, 28)
+    assert room.demand == 0
+    await tick(hass, freezer, 2)
+    assert room.demand > 0 and hass.states.get(WINDOW).state == "off"
+
+
+async def test_open_window_off_by_default_and_ends_with_mode_off(hass: HomeAssistant, freezer):
+    entry = await setup_room(hass, room=20.0)
+    room = entry.runtime_data
+    await tick(hass, freezer, 2)
+    set_room(hass, 18.0)
+    await tick(hass, freezer, 1)
+    assert not room.window.open and room.demand > 0
+    window_on(entry)
+    await tick(hass, freezer, 1)
+    set_room(hass, 16.0)
+    await tick(hass, freezer, 1)
+    assert room.window.open
+    room.set_hvac_mode("off")
+    room.set_hvac_mode("heat")
+    assert not room.window.open and room.demand > 0
+
+
+async def test_open_window_frost_protection_and_restart(hass: HomeAssistant, freezer):
+    from .helpers import add_global
+
+    glob = add_global(hass, None)
+    hass.config_entries.async_update_entry(glob, options={"window_detection": True})
+    entry = await setup_room(hass, room=20.0)
+    await tick(hass, freezer, 2)
+    set_room(hass, 10.0)
+    await tick(hass, freezer, 1)
+    assert entry.runtime_data.demand == 0
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    room = entry.runtime_data
+    assert room.window.open and room.demand == 0
+    set_room(hass, 6.5)
+    await tick(hass, freezer, 5)
+    assert room.window.open and room.demand == 30.0
+
+
+async def test_open_window_stops_a_calibration_and_it_starts_again(hass: HomeAssistant, freezer):
+    follow_writes(hass)
+    entry = await setup_room(hass, calibrated=False, room=20.0)
+    window_on(entry)
+    c = trv_of(entry)
+    await tick(hass, freezer, 3)
+    assert c.calibration is not None
+    set_room(hass, 18.5)
+    await tick(hass, freezer, 1)
+    assert c.calibration is None and c.calibration_note == "stopped: open window"
+    c.press_calibrate()
+    assert c.calibration is None
+    await tick(hass, freezer, 32)
+    assert c.calibration is not None
+
+
+async def test_open_window_heats_again_when_the_room_gets_warmer(hass: HomeAssistant, freezer):
+    """Scenario: Window closed again."""
+    entry = await setup_room(hass, room=20.0)
+    window_on(entry)
+    room = entry.runtime_data
+    await tick(hass, freezer, 2)
+    set_room(hass, 18.0)
+    await tick(hass, freezer, 2)
+    assert room.demand == 0
+    set_room(hass, 18.5)
+    await tick(hass, freezer, 1)
+    assert room.demand > 0 and hass.states.get(WINDOW).state == "off"

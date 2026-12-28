@@ -61,6 +61,10 @@ class Trv:
     def select(self) -> str:
         return f"select.{self.slug}_temperature_sensor_select"
 
+    @property
+    def window(self) -> str:
+        return f"switch.{self.slug}_open_window"
+
     def ours(self, platform: str, key: str) -> str:
         return f"{platform}.{self.slug}_crack_point_{key}"
 
@@ -115,6 +119,7 @@ def add_trv(
         ent("number", "valve_closing_degree", trv.closing)
     ent("number", "local_temperature_calibration", trv.calib)
     ent("select", "temperature_sensor_select", trv.select)
+    ent("switch", "open_window", trv.window)
 
     set_onboard(hass, onboard, offset, trv, setpoint=setpoint)
     hass.states.async_set(trv.opening, str(opening))
@@ -219,6 +224,11 @@ def add_global(hass: HomeAssistant, sensor: str | None = OUTDOOR) -> MockConfigE
     )
     entry.add_to_hass(hass)
     return entry
+
+
+def window_on(entry, **values) -> None:
+    """Switch the global open window function on for a running room."""
+    entry.runtime_data.options.update({"window_detection": True, **values})
 
 
 def trv_of(entry, trv: Trv = A):

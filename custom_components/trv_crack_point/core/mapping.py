@@ -59,6 +59,12 @@ def apply_cap(mapped: int, cap: int | None) -> int:
     return min(mapped, cap)
 
 
+def pair_reported(intended: int, opening: float | None, closing: float | None) -> bool:
+    """Whether the TRV reports the pair for `intended` (an unknown closing degree is accepted)."""
+    want_open, want_close = valve_pair(intended)
+    return opening is not None and round(opening) == want_open and (closing is None or round(closing) == want_close)
+
+
 def valve_pair(opening: int) -> tuple[int, int]:
     """Opening and closing degree written together: (O, 100 - O)."""
     opening = _clamp(int(opening), 0, 100)
@@ -85,10 +91,7 @@ class WriteGate:
         reported_closing: float | None,
         now: float,
     ) -> bool:
-        want_open, want_close = valve_pair(intended)
-        open_ok = reported_opening is not None and round(reported_opening) == want_open
-        close_ok = reported_closing is None or round(reported_closing) == want_close
-        if open_ok and close_ok:
+        if pair_reported(intended, reported_opening, reported_closing):
             return False
         if self.last_written == intended and self.last_write_at is not None:
             return now - self.last_write_at >= self.retry_interval_s
@@ -112,6 +115,7 @@ CAUSE_CALIBRATION = "calibration"
 CAUSE_EXERCISE = "exercise"
 CAUSE_PREHEAT = "preheat"
 CAUSE_SETTING = "mode, preset or target"
+CAUSE_WINDOW = "open window"
 MOVE_CAUSES = (
     CAUSE_REGULATION,
     CAUSE_LIMIT,
@@ -119,6 +123,7 @@ MOVE_CAUSES = (
     CAUSE_EXERCISE,
     CAUSE_PREHEAT,
     CAUSE_SETTING,
+    CAUSE_WINDOW,
 )
 
 

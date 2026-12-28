@@ -42,6 +42,24 @@
           "frost_temperature": "A room that is switched off still heats when it gets colder than this."
         },
         "sections": {
+          "window": {
+            "name": "Open window",
+            "description": "Stops heating a room that suddenly gets colder. Applies to all rooms. The TRVs' own open window function is kept off.",
+            "data": {
+              "window_detection": "Detect open windows",
+              "window_drop": "Temperature drop",
+              "window_period": "Within",
+              "window_pause": "Pause heating for at most",
+              "window_rise": "Heat again after a rise of"
+            },
+            "data_description": {
+              "window_detection": "Uses each room's temperature sensor.",
+              "window_drop": "How much colder the room must get. Lower = reacts sooner, but also to short airing or a draught at the sensor.",
+              "window_period": "The drop must happen within this time. Sensors that report rarely need more.",
+              "window_pause": "The room heats again after this time. If it keeps getting colder, a new pause starts. Frost protection still works during the pause.",
+              "window_rise": "The pause ends early when the room is this much warmer than its coldest during the pause: the window is probably closed. 0 = always the whole pause."
+            }
+          },
           "preheat": {
             "name": "Preheating",
             "description": "How rooms start early for a scheduled change. Each room has its own switch for preheating.",
@@ -213,7 +231,7 @@
               "cooldown_hours": "Hours between two learned crack point changes.",
               "learning_range": "How far learning may move from the calibrated crack point before searching again.",
               "search_start": "First opening of an automatic search. If water already flows there, it starts again lower.",
-              "search_max": "Highest opening an automatic search tries.",
+              "search_max": "Highest opening an automatic search or check tries.",
               "limit_margin": "The onboard limit is released this far below the limit.",
               "limit_step_minutes": "Minutes between two limit steps.",
               "resting_difference_override": "Normal gap between onboard and room sensor without flow. Empty = measured automatically.",
@@ -305,6 +323,24 @@
           "frost_temperature": "A room that is switched off still heats when it gets colder than this."
         },
         "sections": {
+          "window": {
+            "name": "Open window",
+            "description": "Stops heating a room that suddenly gets colder. Applies to all rooms. The TRVs' own open window function is kept off.",
+            "data": {
+              "window_detection": "Detect open windows",
+              "window_drop": "Temperature drop",
+              "window_period": "Within",
+              "window_pause": "Pause heating for at most",
+              "window_rise": "Heat again after a rise of"
+            },
+            "data_description": {
+              "window_detection": "Uses each room's temperature sensor.",
+              "window_drop": "How much colder the room must get. Lower = reacts sooner, but also to short airing or a draught at the sensor.",
+              "window_period": "The drop must happen within this time. Sensors that report rarely need more.",
+              "window_pause": "The room heats again after this time. If it keeps getting colder, a new pause starts. Frost protection still works during the pause.",
+              "window_rise": "The pause ends early when the room is this much warmer than its coldest during the pause: the window is probably closed. 0 = always the whole pause."
+            }
+          },
           "preheat": {
             "name": "Preheating",
             "description": "How rooms start early for a scheduled change. Each room has its own switch for preheating.",
@@ -367,6 +403,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "open_window": {
+        "name": "Open window"
+      }
+    },
     "climate": {
       "thermostat": {
         "state_attributes": {
@@ -454,6 +495,10 @@
     "calibration_no_flow": {
       "title": "No flow found for {name}",
       "description": "The automatic search opened {name} up to the search maximum without the onboard temperature rising. Check the radiator (air, lockshield, supply temperature). It retries in 24 hours."
+    },
+    "valve_not_confirmed": {
+      "title": "{name} does not confirm its valve opening",
+      "description": "The crack point calibration of {name} stopped, because the TRV did not report the commanded valve opening within 30 minutes. Check in Zigbee2MQTT that it answers (last seen, battery, signal). Taking its batteries out for 10 seconds often helps. An automatic calibration retries in an hour."
     },
     "room_sensor": {
       "title": "Room sensor of {name} unavailable",

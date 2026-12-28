@@ -18,7 +18,7 @@ Adding the integration SHALL offer the global settings or a room, and go straigh
 - **THEN** the form shows an error and no entry is created
 
 ### Requirement: Per-TRV inputs in a room
-For each TRV, the setup SHALL ask only for the maximum onboard temperature (°C, 20–60, default 35) and an optional crack point (0–99). An empty crack point MUST leave the TRV uncalibrated with the search start (default 5) as its provisional crack point, so the automatic search finds it. An entered crack point MUST be a suggestion: it is used at once but not calibrated, an automatic check runs around it, and a search follows when the check finds no flow.
+For each TRV, the setup SHALL ask only for the maximum onboard temperature (°C, 20–60, default 30) and an optional crack point (0–99). An empty crack point MUST leave the TRV uncalibrated with the search start (default 5) as its provisional crack point, so the automatic search finds it. An entered crack point MUST be a suggestion: it is used at once but not calibrated, an automatic check runs around it, and a search follows when the check finds no flow.
 
 #### Scenario: Crack point left empty
 - **WHEN** a TRV is added without a crack point
@@ -28,9 +28,9 @@ For each TRV, the setup SHALL ask only for the maximum onboard temperature (°C,
 - **WHEN** a TRV is added with crack point 22
 - **THEN** its crack point is 22, marked not calibrated, and an automatic check from 20 to 25 starts once the room is below target
 
-#### Scenario: Suggested crack point without flow
-- **WHEN** the check around a suggested crack point finds no flow
-- **THEN** a search from the search start follows
+#### Scenario: Suggested crack point too low
+- **GIVEN** a TRV added with crack point 22 whose water starts to flow at 27 %
+- **THEN** the check goes on upwards from 20 % and finds crack point 27
 
 ### Requirement: Shared preset temperatures
 The global settings SHALL hold the comfort, eco and away temperatures (defaults 21, 20 and 18 °C). They MUST apply to every room without its own temperature for that preset. A room's basic settings SHALL accept its own, and MUST show the shared value.

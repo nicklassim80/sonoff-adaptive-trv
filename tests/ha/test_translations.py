@@ -13,6 +13,7 @@ from custom_components.trv_crack_point.const import (
     ISSUE_EXTERNAL,
     ISSUE_NO_FLOW,
     ISSUE_ROOM_SENSOR,
+    ISSUE_VALVE,
     ISSUE_VTHERM_REMOVED,
     STATUSES,
 )
@@ -52,7 +53,7 @@ def test_basic_fields_translated():
 
 
 def test_issues_and_statuses():
-    for issue in (ISSUE_EXTERNAL, ISSUE_NO_FLOW, ISSUE_ROOM_SENSOR, ISSUE_VTHERM_REMOVED):
+    for issue in (ISSUE_EXTERNAL, ISSUE_NO_FLOW, ISSUE_VALVE, ISSUE_ROOM_SENSOR, ISSUE_VTHERM_REMOVED):
         assert {"title", "description"} <= set(STRINGS["issues"][issue])
     assert set(STRINGS["entity"]["sensor"]["learning_status"]["state"]) == set(STATUSES)
 

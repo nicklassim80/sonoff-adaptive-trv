@@ -34,6 +34,30 @@ In off mode, the room SHALL still heat when the room temperature falls below the
 - **WHEN** the room falls to 6.8 °C
 - **THEN** the TRVs open at the fallback demand until the room reaches 8 °C, and the action shows heating
 
+### Requirement: Open window
+The global settings SHALL have an open window function for all rooms: on/off (default off), temperature drop (default 1 K), the time it must happen within (default 10 minutes) and the pause (default 30 minutes). Rooms MUST NOT have their own values. When a heating room gets that much colder in that time, its demand SHALL be 0 for the pause; frost protection still applies.
+
+#### Scenario: Window opened
+- **GIVEN** the function is on with its defaults
+- **WHEN** the room falls from 21 °C to 20 °C within 10 minutes
+- **THEN** its TRVs close for 30 minutes, the open window sensor is on, and the room then heats again
+
+#### Scenario: Slow cooling
+- **WHEN** the room falls 1 K over an hour
+- **THEN** the heating continues
+
+### Requirement: Pause for an open window
+During the pause a calibration SHALL stop, no calibration, preheat or valve exercise SHALL start, and nothing is learned. An automatic calibration SHALL start again after the pause. The pause SHALL end early when the room is warmer than its coldest reading in the pause by the rise setting (global, default 0.5 K; 0 = off). Switching the room thermostat off ends the pause. A restart MUST NOT end it.
+
+#### Scenario: Window closed again
+- **GIVEN** a pause in which the room fell to 18.0 °C
+- **WHEN** the room reaches 18.5 °C before the pause is over
+- **THEN** the room heats again at once
+
+#### Scenario: Window opened during a calibration
+- **WHEN** a window is detected while a TRV is being calibrated automatically
+- **THEN** the calibration stops and starts again from a closed valve after the pause
+
 ### Requirement: Room demand
 In heat mode the room SHALL compute one demand (0–100 %) per regulation cycle (default 5 minutes). The demand MUST rise with how far the room is below target, and correct a lasting offset over time. When an outdoor sensor is set, the demand MUST also rise as the outdoor temperature falls. While pinned at 0 or 100 %, its integral MUST NOT keep growing.
 

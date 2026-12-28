@@ -149,10 +149,10 @@ async def test_global_settings_need_an_hourly_forecast(hass: HomeAssistant):
     flow = hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": "user"})
     result = await flow.async_configure(result["flow_id"], {"next_step_id": "global_settings"})
-    result = await flow.async_configure(result["flow_id"], {"weather_entity": WEATHER, "preheat": {}, "exercise": {}})
+    result = await flow.async_configure(result["flow_id"], {"weather_entity": WEATHER, "window": {}, "preheat": {}, "exercise": {}})
     assert result["type"] == "form" and result["errors"] == {"weather_entity": "no_hourly_forecast"}
     add_weather(hass, features=2)
-    result = await flow.async_configure(result["flow_id"], {"weather_entity": WEATHER, "preheat": {}, "exercise": {}})
+    result = await flow.async_configure(result["flow_id"], {"weather_entity": WEATHER, "window": {}, "preheat": {}, "exercise": {}})
     assert result["type"] == "create_entry"
     assert result["options"]["weather_entity"] == WEATHER and result["options"]["frost_temperature"] == 7.0
 
@@ -192,7 +192,7 @@ async def test_same_weather_entity_for_both(hass: HomeAssistant, freezer):
 async def test_global_form_takes_sensor_or_weather_in_both(hass: HomeAssistant):
     """Scenario: Only the later temperature chosen."""
     add_weather(hass)
-    rest = {"preheat": {}, "exercise": {}}
+    rest = {"window": {}, "preheat": {}, "exercise": {}}
     flow = hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": "user"})
     result = await flow.async_configure(result["flow_id"], {"next_step_id": "global_settings"})

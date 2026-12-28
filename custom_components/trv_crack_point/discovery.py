@@ -11,6 +11,7 @@ OPENING_KEYS = ("valve_opening_degree", "opening_degree")
 CLOSING_KEYS = ("valve_closing_degree", "closing_degree")
 CALIBRATION_KEYS = ("local_temperature_calibration",)
 SENSOR_SELECT_KEYS = ("temperature_sensor_select",)
+OPEN_WINDOW_KEYS = ("open_window",)
 
 
 @dataclass
@@ -19,6 +20,7 @@ class Discovery:
     closing: str | None = None
     calibration: str | None = None
     sensor_select: str | None = None
+    open_window: str | None = None  # switch of the TRV's own window detection
     disabled: list[str] = field(default_factory=list)
 
     def entities(self) -> dict[str, str | None]:
@@ -55,6 +57,8 @@ def discover(hass: HomeAssistant, trv_entity_id: str) -> Discovery:
             result.calibration = entry.entity_id
         elif entry.domain == "select" and _matches(entry, SENSOR_SELECT_KEYS):
             result.sensor_select = entry.entity_id
+        elif entry.domain == "switch" and _matches(entry, OPEN_WINDOW_KEYS):
+            result.open_window = entry.entity_id
         else:
             continue
         if entry.disabled_by is not None:

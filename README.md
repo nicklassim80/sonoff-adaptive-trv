@@ -22,7 +22,7 @@ about ±1 % over time. For each room, this integration:
   it works from 5 %.
 - **learns the crack point slowly** from the TRV's own sensor under the radiator cover: ±1 % at a
   time, after 3 observations in a row, at most once per 24 h.
-- **limits each TRV's onboard temperature** (default 35 °C) to keep return temperatures low.
+- **limits each TRV's onboard temperature** (default 30 °C) to keep return temperatures low.
 - **moves the valves as little as possible**, to save battery.
 - **preheats** so scheduled temperatures are reached on time, learning how fast the room heats.
 
@@ -42,6 +42,9 @@ Assistant server (over Samba or SSH), then restart Home Assistant.
 2. Set `temperature_sensor_select` to **internal** (**local_temperature** on some models) and `local_temperature_calibration` to **0**.
    The integration needs the TRV's own sensor reading.
 
+The integration keeps the `open_window` switch (the TRV's own window detection) off on every TRV in a
+room: a radiator that cools during calibration looks like an open window to the TRV.
+
 ## Set up a room
 
 Settings → Devices & services → Add integration → **Sonoff Adaptive TRV**.
@@ -60,9 +63,9 @@ For each room, add an entry there:
 
 1. Enter the room name, pick the room temperature sensor and the room's TRVs, and choose whether
    the room uses the outdoor sensor (for regulation and preheating; on by default).
-2. For each TRV, enter the maximum onboard temperature (default 35 °C) and, if you know it, the
-   crack point. It is only a suggestion: the TRV uses it at once, checks from 2 % below to 3 % above
-   it the first time the room is below target, and searches from 5 % if no water flows there.
+2. For each TRV, enter the maximum onboard temperature (default 30 °C) and, if you know it, the
+   crack point. It is only a suggestion: the TRV uses it at once, checks from 2 % below it
+   the first time the room is below target, and goes on upwards until water flows (at most 40 %).
    Leave it empty to search from 5 % right away.
 
 If a TRV's valve entities can't be found, you're asked to pick them. If one is disabled, or the TRV
@@ -94,6 +97,10 @@ On the integration's page, open the room's gear (the room's device page links th
   **Frost protection** still heats in off mode when the room falls below the global frost
   protection temperature (default 7 °C), at the fallback
   demand, until it is 1 K above.
+- **Open window** (off by default; global settings, the same for all rooms): when a room gets 1 K colder within
+  10 minutes, its TRVs close for 30 minutes, or until the room is 0.5 K warmer than its coldest in the pause. A running crack point calibration stops and an automatic
+  one starts again afterwards. Frost protection still works. Switching the thermostat off and on
+  ends the pause. The room's **Open window** sensor shows it.
 - **The TRVs show the room target.** Each TRV is kept in heat mode with its setpoint equal to the
   room target. The valve position comes only from the opening and closing degrees, so the setpoint
   doesn't move the valve.
