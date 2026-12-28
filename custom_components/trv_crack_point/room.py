@@ -181,10 +181,10 @@ class RoomController:
         self.next: NextChange | None = None
         self.next_target: float | None = None
         self.anticipation_min: float | None = None
-        self.searching_key: str | None = None
         self._exercise_at: float | None = None
         self._exercising_key: str | None = None
         self.climate_entity_id: str | None = None
+        self._early_lines: list[tuple[str, TrvController | None]] | None = []  # until the entities exist
 
         self._listeners: list[Callable[[], None]] = []
         self._unsubs: list[Callable[[], None]] = []
@@ -755,16 +755,6 @@ class RoomController:
 
     # ------------------------------------------------------------------ TRV coordination
 
-    def may_start_search(self, trv: TrvController) -> bool:
-        if self.searching_key is not None and self.searching_key != trv.key:
-            return False
-        self.searching_key = trv.key
-        return True
-
-    def search_ended(self, trv: TrvController) -> None:
-        if self.searching_key == trv.key:
-            self.searching_key = None
-
     def exercise_slot_free(self, trv: TrvController) -> bool:
         if self._exercising_key is not None and self._exercising_key != trv.key:
             return False
@@ -780,13 +770,28 @@ class RoomController:
 
     # ------------------------------------------------------------------ log, issues, storage
 
-    def log(self, message: str, source: str | None = None, entity_id: str | None = None) -> None:
+    def log(self, message: str, source: str | None = None, trv: TrvController | None = None) -> None:
+        """A line in the room's log and in Home Assistant's activity, there on the page of the room or the TRV."""
         self.roomlog.event(self._now(), message, source)
         text = f"{source}: {message}" if source else message
+        if self._early_lines is not None:
+            self._early_lines.append((text, trv))
+        else:
+            self._activity(text, trv)
+
+    def _activity(self, text: str, trv: TrvController | None) -> None:
         data: dict[str, Any] = {"name": self.name, "message": text, "domain": DOMAIN}
-        if entity_id or self.climate_entity_id:
-            data["entity_id"] = entity_id or self.climate_entity_id
+        entity_id = trv.log_entity_id if trv is not None else self.climate_entity_id
+        if entity_id:
+            data["entity_id"] = entity_id
         self.hass.bus.async_fire("logbook_entry", data)
+
+    @callback
+    def entities_added(self) -> None:
+        """The room's entities exist now: send the lines logged before, which had no page to go to."""
+        lines, self._early_lines = self._early_lines or [], None
+        for text, trv in lines:
+            self._activity(text, trv)
 
     def _issue(self, active: bool) -> None:
         issue_id = f"{ISSUE_ROOM_SENSOR}_{self.entry.entry_id}"
@@ -804,9 +809,7 @@ class RoomController:
             ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     def demand_attributes(self) -> dict[str, Any]:
-        searching = self.trvs.get(self.searching_key) if self.searching_key else None
-        if searching is None:
-            searching = next((t for t in self.trvs.values() if t.searching), None)
+        searching = [t.name for t in self.trvs.values() if t.calibration is not None and t.calibration.active]
         return {
             "room_temperature": self.room_temperature,
             "outdoor_temperature": self.outdoor_reading,
@@ -820,7 +823,7 @@ class RoomController:
             "frost_protection": self.frost_active,
             "open_window": self.window.open,
             "preheating": self.plan.active,
-            "searching": searching.name if searching else None,
+            "searching": ", ".join(searching) or None,
             "last_log_line": self.roomlog.last,
         }
 

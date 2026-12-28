@@ -258,8 +258,6 @@ class TrvController:
                 self.calibration_auto = bool(stored.get("calibration_auto"))
                 self.calibration_note = "waiting for the TRV after a restart"
                 self._resume_until = self._now() + RESUME_WAIT_S
-                if self.calibration_auto:
-                    self.room.may_start_search(self)  # keep its turn
             sp = stored.get("sent_setpoint")
             self._sent_setpoint = float(sp) if sp is not None else None
         tracked = [e for e in (self.trv, self.opening_entity, self.closing_entity, self.calibration_entity, self.sensor_select_entity) if e]
@@ -446,13 +444,10 @@ class TrvController:
     def _end_calibration_now(self, note: str) -> None:
         assert self.calibration is not None
         self.calibration.cancel()
-        auto = self.calibration_auto
         self.calibration = None
         self.calibration_note = note
         self._save()
         self._log(f"calibration {note}")
-        if auto:
-            self.room.search_ended(self)
 
     @callback
     def window_opened(self) -> None:
@@ -474,7 +469,6 @@ class TrvController:
             or not self.reading.usable
             or self._heat_source_on() is False
             or refuse_reason(room, target) is not None
-            or not self.room.may_start_search(self)
         ):
             return
         self.auto_retry_at = None
@@ -667,7 +661,6 @@ class TrvController:
 
     def _finish_calibration(self, outcome) -> None:
         assert self.calibration is not None
-        auto = self.calibration_auto
         self.calibration = None
         now = self._now()
         if outcome.result == RESULT_FOUND and outcome.crack is not None:
@@ -692,8 +685,6 @@ class TrvController:
                 self.auto_retry_at = now + AUTO_RETRY_NO_FLOW_S
         self._log(f"calibration finished: {self.calibration_note}")
         self.learner.restart_hold()
-        if auto:
-            self.room.search_ended(self)
         self._save()
 
     def _crack_changed(self, data: dict[str, Any]) -> None:
@@ -702,9 +693,13 @@ class TrvController:
         self._save()
 
     def _log(self, message: str) -> None:
-        # On our own device page, where the crack point is; the TRV itself until the entity exists.
+        self.room.log(message, source=self.name, trv=self)
+
+    @property
+    def log_entity_id(self) -> str:
+        """Where log lines show: our own device page with the crack point, else (sensor removed) the TRV's."""
         own = er.async_get(self.hass).async_get_entity_id("sensor", DOMAIN, f"{self.key}_learning_status")
-        self.room.log(message, source=self.name, entity_id=own or self.trv)
+        return own or self.trv
 
     # ------------------------------------------------------------------ exercise
 

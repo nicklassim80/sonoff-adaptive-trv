@@ -18,7 +18,8 @@ about ±1 % over time. For each room, this integration:
 - **looks 2 hours ahead** when you give it a weather entity with an hourly forecast.
 - **finds each crack point by itself.** The first time the room is below target while heating, a
   TRV closes until the radiator has cooled (20 min if it is cold, at most 2 h), then opens to 5 % and 1 % more every 30 min until its
-  own sensor rises 1 K. If water already flows at 5 %, it closes again and starts at 1 %. One TRV of a room searches at a time. This takes a few hours, once per TRV,
+  own sensor rises 1 K. If water already flows at 5 %, it closes again and starts at 1 %. All TRVs of a room do
+  this at the same time, before they heat, so the room gets little heat meanwhile. This takes a few hours, once per TRV,
   and goes on after a restart of Home Assistant. Until then
   it works from 5 %.
 - **learns the crack point slowly** from the TRV's own sensor under the radiator cover: ±1 % at a

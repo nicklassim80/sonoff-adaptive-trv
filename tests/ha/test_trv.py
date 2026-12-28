@@ -265,7 +265,6 @@ async def test_suggested_crack_point_is_checked_and_corrected(hass: HomeAssistan
     await _hold(hass, freezer, 0.0)  # 20: no flow
     await _hold(hass, freezer, 1.5)  # 21: flow
     assert c.learner.calibrated and c.learner.crack == 21 and not c.learner.suggested
-    assert entry.runtime_data.searching_key is None
 
 
 async def test_low_suggestion_goes_on_upwards(hass: HomeAssistant, freezer):
@@ -295,7 +294,6 @@ async def test_search_no_flow_raises_issue_and_waits(hass: HomeAssistant, freeze
     from custom_components.trv_crack_point.core.calibration import CalibrationSettings
 
     c.calibration = None
-    entry.runtime_data.searching_key = None
     c._calibration_settings = lambda: CalibrationSettings(search_start=38, search_max=39, settle_time_s=60)
     await tick(hass, freezer, 1)
     assert c.calibration is not None and c.calibration.search
@@ -320,7 +318,6 @@ async def test_manual_crack_point_cancels_search_and_counts_as_calibrated(hass: 
     assert c.calibration is not None
     c.set_crack_manual(24)
     assert c.calibration is None and c.learner.calibrated and c.learner.bounds == (21, 27)
-    assert entry.runtime_data.searching_key is None
 
 
 async def test_calibration_waits_for_the_valve_and_gives_up(hass: HomeAssistant, freezer):
@@ -386,7 +383,6 @@ async def test_calibration_goes_on_after_a_restart(hass: HomeAssistant, freezer)
     c = trv_of(entry)
     await tick(hass, freezer, 3)
     assert c.calibration is not None and c.calibration_note == "waiting for the TRV after a restart"
-    assert entry.runtime_data.searching_key == c.key
     hass.states.async_set(OPENING, "16")
     hass.states.async_set(CLOSING, "84")
     await tick(hass, freezer, 1)

@@ -265,23 +265,25 @@ async def test_own_setpoint_write_is_not_a_knob(hass: HomeAssistant, freezer):
 # ---------------------------------------------------------------- search token
 
 
-async def test_one_search_per_room(hass: HomeAssistant, freezer):
+async def test_all_trvs_calibrate_at_once(hass: HomeAssistant, freezer):
     """Scenario: New room with three TRVs."""
-    entry = await setup_room(hass, (A, B, C), calibrated=False)
-    async_mock_service(hass, "number", "set_value")
+    calls = follow_writes(hass)
+    events = async_capture_events(hass, "logbook_entry")
+    entry = await setup_room(hass, (A, B, C), calibrated=False, cracks={A: 19, B: 8, C: 19}, room=18.0)
     for trv in (A, B, C):
         set_onboard(hass, 21.0, trv=trv)
     await tick(hass, freezer, 2)
-    searching = [t for t in entry.runtime_data.trvs.values() if t.calibration is not None]
-    assert len(searching) == 1
-    # A search started with the button is not held back.
-    other = next(t for t in entry.runtime_data.trvs.values() if t.calibration is None)
-    other.press_calibrate()
-    assert other.calibration is not None
-    # When the first ends, the next automatic search starts.
-    searching[0].set_crack_manual(22)
+    trvs = list(entry.runtime_data.trvs.values())
+    assert all(t.calibration is not None and t.applied == 0 for t in trvs)
+    # The start is logged on each TRV's own page, though it began before that page existed.
+    started = [e.data["entity_id"] for e in events if "calibration started" in e.data["message"]]
+    assert started == [trv.ours("sensor", "learning_status") for trv in (A, B, C)]
+    assert all(openings(calls, trv) == [0] for trv in (A, B, C))  # none opened to heat first
+    assert hass.states.get("sensor.living_room_demand").attributes["searching"].count(",") == 2
+    # One that is done heats while the others go on.
+    trvs[0].set_crack_manual(22)
     await tick(hass, freezer, 1)
-    assert len([t for t in entry.runtime_data.trvs.values() if t.calibration is not None]) == 2
+    assert trvs[0].applied == 24 and [t.calibration is not None for t in trvs] == [False, True, True]
 
 
 # ---------------------------------------------------------------- valve exercise

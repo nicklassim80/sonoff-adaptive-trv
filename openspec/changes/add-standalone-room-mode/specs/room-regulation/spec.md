@@ -175,13 +175,13 @@ Crack point learning and calibration for a room's TRVs SHALL use the room sensor
 - **WHEN** the room thermostat is off
 - **THEN** every TRV's learning status shows paused with reason "thermostat not heating"
 
-### Requirement: One automatic search per room at a time
-In a room, at most one TRV SHALL run an automatic crack point search at a time. Other uncalibrated TRVs MUST wait, following the room demand on their provisional crack points. A search started with the button MUST NOT be held back.
+### Requirement: All TRVs of a room calibrate at the same time
+When a room is below target while heating, all its uncalibrated TRVs SHALL start their automatic calibration at once. They MUST NOT open above their suggested crack point to heat first.
 
 #### Scenario: New room with three TRVs
 - **GIVEN** a new room whose three TRVs have no crack point
 - **WHEN** the room is below target while heating
-- **THEN** one TRV searches while the other two follow the demand, and the next search starts after the first ends
+- **THEN** all three close to cool and then search, each at its own pace; a TRV that is done heats while the others go on
 
 ### Requirement: Four-hour room log
 Each room SHALL keep a log of the last 4 hours, one line per regulation cycle, plus event lines. Event lines record:

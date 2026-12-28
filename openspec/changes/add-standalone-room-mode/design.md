@@ -188,9 +188,9 @@ Task 1.1 checks on a real TRVZB that a setpoint far below the onboard reading do
 
 The config entry version becomes 2. Version 1 entries load a stub controller with no entities, which raises the repair issue `vtherm_mode_removed`. The issue gives the stored crack point and tells the user to delete the entry, remove the valve demand entity from VTherm, and add the TRV to a room with that crack point.
 
-### 11. One automatic search per room
+### 11. All TRVs of a room calibrate at the same time
 
-The room holds a token. A TRV starts an automatic search only while the token is free, and frees it when the search ends. Button presses ignore the token.
+Each TRV starts on its own once the room is below target. Taking turns kept the room warm but took most of a day with three TRVs, and the others heated on unchecked crack points. Together it takes a few hours, and neighbouring radiators do not disturb the measurement.
 
 ### 12. Calm valve movement
 

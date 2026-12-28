@@ -100,7 +100,7 @@
       },
       "trv": {
         "title": "{trv}",
-        "description": "Settings for {trv}. Leave the crack point empty to have it found automatically: the first time the room is below target while heating, the valve is closed for a while and then opened 1 % at a time from 5 % until water flows, or from lower if it already flows there (a few hours, once, one TRV of the room at a time). Until then the TRV works from a provisional crack point of 5 %. A crack point you enter is only a suggestion: the TRV uses it at once, then checks it and keeps learning.",
+        "description": "Settings for {trv}. Leave the crack point empty to have it found automatically: the first time the room is below target while heating, the valve is closed for a while and then opened 1 % at a time from 5 % until water flows, or from lower if it already flows there (a few hours, once; all TRVs of the room at the same time, so the room gets little heat meanwhile). Until then the TRV works from a provisional crack point of 5 %. A crack point you enter is only a suggestion: the TRV uses it at once, then checks it and keeps learning.",
         "data": {
           "onboard_limit": "Maximum TRV onboard temperature",
           "crack_point": "Crack point (optional)",
@@ -282,7 +282,7 @@
       },
       "trv": {
         "title": "{trv}",
-        "description": "Settings for {trv}. Leave the crack point empty to have it found automatically: the first time the room is below target while heating, the valve is closed for a while and then opened 1 % at a time from 5 % until water flows, or from lower if it already flows there (a few hours, once, one TRV of the room at a time). Until then the TRV works from a provisional crack point of 5 %. A crack point you enter is only a suggestion: the TRV uses it at once, then checks it and keeps learning.",
+        "description": "Settings for {trv}. Leave the crack point empty to have it found automatically: the first time the room is below target while heating, the valve is closed for a while and then opened 1 % at a time from 5 % until water flows, or from lower if it already flows there (a few hours, once; all TRVs of the room at the same time, so the room gets little heat meanwhile). Until then the TRV works from a provisional crack point of 5 %. A crack point you enter is only a suggestion: the TRV uses it at once, then checks it and keeps learning.",
         "data": {
           "onboard_limit": "Maximum TRV onboard temperature",
           "crack_point": "Crack point (optional)",
