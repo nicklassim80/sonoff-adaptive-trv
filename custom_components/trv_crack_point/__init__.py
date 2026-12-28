@@ -16,11 +16,13 @@ from .const import (
     CONF_KIND,
     CONF_TRVS,
     CONF_USE_OUTDOOR,
+    CONFIG_MINOR_VERSION,
     CONFIG_VERSION,
     DOMAIN,
     ISSUE_VTHERM_REMOVED,
     KIND_GLOBAL,
     PLATFORMS,
+    PRESET_DEFAULTS,
     STORAGE_VERSION,
 )
 from .room import RoomController, room_options, trv_key
@@ -49,7 +51,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: RoomConfigEntry) -> bool
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: RoomConfigEntry) -> bool:
-    """Version 1 (VTherm mode) entries stay as they are: they load as a stub with a repair issue."""
+    """Version 1 (VTherm mode) entries stay as they are: they load as a stub with a repair issue.
+
+    2.1 stored the preset temperatures in every room. Those at the default follow the global settings from 2.2."""
+    if entry.version == 2 and entry.minor_version < 2:
+        options = {k: v for k, v in entry.options.items() if k not in PRESET_DEFAULTS or v != PRESET_DEFAULTS[k]}
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=CONFIG_MINOR_VERSION)
     return entry.version <= CONFIG_VERSION
 
 

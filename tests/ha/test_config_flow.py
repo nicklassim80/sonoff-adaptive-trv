@@ -7,7 +7,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.trv_crack_point.const import DOMAIN, GLOBAL_DEFAULTS
+from custom_components.trv_crack_point.const import DOMAIN, GLOBAL_DEFAULTS, PRESET_DEFAULTS
 
 from .helpers import A, B, C, ROOM_SENSOR, add_trv, set_room, setup_room, trv_of
 
@@ -143,7 +143,7 @@ async def test_expert_sections_and_reset(hass: HomeAssistant):
     result = await hass.config_entries.options.async_configure(result["flow_id"], {**values, "reset_defaults": True})
     await hass.async_block_till_done()
     assert "hold_minutes" not in entry.options and entry.runtime_data.options["kp"] == 35.0
-    assert entry.options["comfort_temperature"] == 21.0
+    assert entry.runtime_data.options["comfort_temperature"] == 21.0
     assert trv_of(entry).learner.crack == 23
 
 
@@ -210,7 +210,7 @@ async def test_global_settings_once(hass: HomeAssistant):
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "global_settings"})
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"outdoor_sensor": OUTDOOR, "preheat": {}, "exercise": {}})
     assert result["type"] == "create_entry"
-    assert result["options"] == {"outdoor_sensor": OUTDOOR, "frost_temperature": 7.0, **GLOBAL_DEFAULTS}
+    assert result["options"] == {"outdoor_sensor": OUTDOOR, "frost_temperature": 7.0, **PRESET_DEFAULTS, **GLOBAL_DEFAULTS}
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     assert result["type"] == "form" and result["step_id"] == "room"  # straight to adding a room
 
@@ -254,3 +254,55 @@ async def test_device_pages_link_to_the_settings(hass: HomeAssistant):
     assert len(devices) == 2
     for device in devices:
         assert device.configuration_url.startswith("homeassistant://config/integrations/integration/trv_crack_point")
+
+
+async def test_preset_temperatures_are_global_with_room_override(hass: HomeAssistant):
+    """Scenarios: Shared preset temperature; A room's own temperature; Back to the shared temperature."""
+    from .helpers import add_global
+
+    glob = add_global(hass)
+    entry = await setup_room(hass)
+    room = {
+        "room_sensor": ROOM_SENSOR, "helper_on_preset": "comfort", "helper_off_preset": "eco",
+        "preheat_enabled": True, "use_outdoor": True, A.climate: 35,
+    }
+
+    async def save(**own):
+        result = await _options(hass, entry, "basic")
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {**room, **own})
+        assert result["type"] == "create_entry"
+        await hass.async_block_till_done()
+
+    async def shared(**temps):
+        hass.config_entries.async_update_entry(glob, options={**glob.options, **temps})
+        await hass.async_block_till_done()
+
+    await save()
+    assert not PRESET_DEFAULTS.keys() & entry.options.keys()
+    entry.runtime_data.set_preset("comfort")
+    await shared(comfort_temperature=22.0, eco_temperature=19.0)
+    assert entry.runtime_data.target == 22.0
+    result = await _options(hass, entry, "basic")
+    assert result["description_placeholders"]["comfort_temperature"] == "22"
+    hass.config_entries.options.async_abort(result["flow_id"])
+
+    await save(comfort_temperature=20.5)
+    assert entry.runtime_data.target == 20.5
+    await shared(comfort_temperature=23.0)
+    assert entry.runtime_data.target == 20.5 and entry.runtime_data.options["eco_temperature"] == 19.0
+
+    await save()  # emptied: back to the global one
+    assert entry.runtime_data.target == 23.0
+
+
+async def test_stored_default_presets_follow_the_global_settings(hass: HomeAssistant):
+    """2.1 stored all three in every room; only those the user changed stay with the room."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=2, minor_version=1, title="Old", data={"name": "Old"},
+        options={"comfort_temperature": 22.5, "eco_temperature": 20.0, "away_temperature": 18.0, "trvs": []},
+    )
+    entry.add_to_hass(hass)
+    from custom_components.trv_crack_point import async_migrate_entry
+
+    assert await async_migrate_entry(hass, entry)
+    assert entry.options == {"comfort_temperature": 22.5, "trvs": []} and entry.minor_version == 2

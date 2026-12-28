@@ -16,11 +16,8 @@ from homeassistant.util import slugify
 
 from .const import (
     BASIC_DEFAULTS,
-    CONF_AWAY,
     CONF_CLOSING,
-    CONF_COMFORT,
     CONF_CRACK,
-    CONF_ECO,
     CONF_HELPER_OFF_PRESET,
     CONF_HELPER_ON_PRESET,
     CONF_KIND,
@@ -35,6 +32,7 @@ from .const import (
     CONF_TRVS,
     CONF_USE_OUTDOOR,
     CONF_WEATHER,
+    CONFIG_MINOR_VERSION,
     CONFIG_VERSION,
     CONF_FROST_C,
     DEFAULT_FROST_C,
@@ -44,12 +42,13 @@ from .const import (
     EXPERT_OPTIONAL,
     EXPERT_SECTIONS,
     GLOBAL_DEFAULTS,
+    PRESET_DEFAULTS,
     GLOBAL_SECTIONS,
     KIND_GLOBAL,
     PRESETS,
 )
 from .discovery import discover
-from .room import trv_key
+from .room import global_entry, trv_key
 from .schedulers import find_schedulers
 
 CONF_RESET_DEFAULTS = "reset_defaults"
@@ -71,7 +70,11 @@ TEMP_SELECTOR = _num(5, 30, 0.5, "°C")
 TRV_SELECTOR = selector.EntitySelector(selector.EntitySelectorConfig(domain="climate"))
 TRVS_SELECTOR = selector.EntitySelector(selector.EntitySelectorConfig(domain="climate", multiple=True))
 TEMP_SENSOR = selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor", device_class="temperature"))
-WEATHER_SELECTOR = selector.EntitySelector(selector.EntitySelectorConfig(domain="weather"))
+OUTDOOR_SELECTOR = selector.EntitySelector(
+    selector.EntitySelectorConfig(
+        filter=[{"domain": "weather"}, {"domain": "sensor", "device_class": "temperature"}]
+    )
+)
 NUMBER_SELECTOR = selector.EntitySelector(selector.EntitySelectorConfig(domain="number"))
 SCHEDULERS_SELECTOR = selector.EntitySelector(selector.EntitySelectorConfig(domain=["switch", "schedule"], multiple=True))
 PRESET_SELECTOR = selector.SelectSelector(
@@ -140,12 +143,13 @@ def _name(hass: HomeAssistant, entity_id: str) -> str:
 
 
 def _global_schema(options: dict[str, Any]) -> vol.Schema:
-    current = {**GLOBAL_DEFAULTS, **options}
+    current = {**PRESET_DEFAULTS, **GLOBAL_DEFAULTS, **options}
     return vol.Schema(
         {
-            vol.Optional(key, description={"suggested_value": current.get(key)}): sel
-            for key, sel in ((CONF_OUTDOOR_SENSOR, TEMP_SENSOR), (CONF_WEATHER, WEATHER_SELECTOR))
+            vol.Optional(key, description={"suggested_value": current.get(key)}): OUTDOOR_SELECTOR
+            for key in (CONF_OUTDOOR_SENSOR, CONF_WEATHER)
         }
+        | {vol.Required(key, default=current[key]): TEMP_SELECTOR for key in PRESET_DEFAULTS}
         | {vol.Required(CONF_FROST_C, default=current.get(CONF_FROST_C, DEFAULT_FROST_C)): FROST_SELECTOR}
         | {
             vol.Required(name): section(
@@ -158,14 +162,18 @@ def _global_schema(options: dict[str, Any]) -> vol.Schema:
 
 
 def _global_options(user_input: dict[str, Any]) -> dict[str, Any]:
-    options = {k: user_input[k] for k in (CONF_OUTDOOR_SENSOR, CONF_WEATHER, CONF_FROST_C) if user_input.get(k)}
+    keys = (CONF_OUTDOOR_SENSOR, CONF_WEATHER, *PRESET_DEFAULTS, CONF_FROST_C)
+    options = {k: user_input[k] for k in keys if user_input.get(k)}
     for name in GLOBAL_SECTIONS:
         options.update(user_input.get(name) or {})
     return options
 
 
 def _global_errors(hass: HomeAssistant, user_input: dict[str, Any]) -> dict[str, str]:
-    state = hass.states.get(user_input.get(CONF_WEATHER) or "")
+    ahead = user_input.get(CONF_WEATHER) or ""
+    if not ahead.startswith("weather."):
+        return {CONF_OUTDOOR_SENSOR: "outdoor_now_missing"} if ahead and not user_input.get(CONF_OUTDOOR_SENSOR) else {}
+    state = hass.states.get(ahead)
     if state is not None and not state.attributes.get("supported_features", 0) & WeatherEntityFeature.FORECAST_HOURLY:
         return {CONF_WEATHER: "no_hourly_forecast"}
     return {}
@@ -230,6 +238,7 @@ class _TrvSteps:
 
 class RoomConfigFlow(_TrvSteps, ConfigFlow, domain=DOMAIN):
     VERSION = CONFIG_VERSION
+    MINOR_VERSION = CONFIG_MINOR_VERSION
 
     def __init__(self) -> None:
         self._room: dict[str, Any] = {}
@@ -344,7 +353,8 @@ class RoomOptionsFlow(_TrvSteps, OptionsFlow):
             for cfg in trvs:
                 if cfg[CONF_TRV] in user_input:
                     cfg[CONF_LIMIT] = float(user_input.pop(cfg[CONF_TRV]))
-            new = {**options, **user_input, CONF_TRVS: trvs}
+            kept = {k: v for k, v in options.items() if k not in PRESET_DEFAULTS}  # an emptied one follows the global
+            new = {**kept, **user_input, CONF_TRVS: trvs}
             new[CONF_SCHEDULERS] = list(user_input.get(CONF_SCHEDULERS) or [])
             return self.async_create_entry(data=new)
 
@@ -356,9 +366,10 @@ class RoomOptionsFlow(_TrvSteps, OptionsFlow):
         fields: dict[Any, Any] = {
             vol.Required(CONF_ROOM_SENSOR, default=current[CONF_ROOM_SENSOR]): TEMP_SENSOR,
             vol.Required(CONF_USE_OUTDOOR, default=current[CONF_USE_OUTDOOR]): selector.BooleanSelector(),
-            vol.Required(CONF_COMFORT, default=current[CONF_COMFORT]): TEMP_SELECTOR,
-            vol.Required(CONF_ECO, default=current[CONF_ECO]): TEMP_SELECTOR,
-            vol.Required(CONF_AWAY, default=current[CONF_AWAY]): TEMP_SELECTOR,
+            **{
+                vol.Optional(key, description={"suggested_value": options.get(key)}): TEMP_SELECTOR
+                for key in PRESET_DEFAULTS
+            },
             vol.Optional(CONF_SCHEDULERS, description={"suggested_value": schedulers}): SCHEDULERS_SELECTOR,
             vol.Required(CONF_HELPER_ON_PRESET, default=current[CONF_HELPER_ON_PRESET]): PRESET_SELECTOR,
             vol.Required(CONF_HELPER_OFF_PRESET, default=current[CONF_HELPER_OFF_PRESET]): PRESET_SELECTOR,
@@ -366,7 +377,13 @@ class RoomOptionsFlow(_TrvSteps, OptionsFlow):
         }
         for cfg in trvs:
             fields[vol.Required(cfg[CONF_TRV], default=cfg.get(CONF_LIMIT, DEFAULT_LIMIT))] = LIMIT_SELECTOR
-        return self.async_show_form(step_id="basic", data_schema=vol.Schema(fields))
+        glob = global_entry(self.hass)
+        shared = {**PRESET_DEFAULTS, **(glob.options if glob else {})}
+        return self.async_show_form(
+            step_id="basic",
+            data_schema=vol.Schema(fields),
+            description_placeholders={key: f"{shared[key]:g}" for key in PRESET_DEFAULTS},
+        )
 
     # ---------------------------------------------------------------- expert
 

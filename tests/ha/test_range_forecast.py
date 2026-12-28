@@ -155,3 +155,52 @@ async def test_global_settings_need_an_hourly_forecast(hass: HomeAssistant):
     result = await flow.async_configure(result["flow_id"], {"weather_entity": WEATHER, "preheat": {}, "exercise": {}})
     assert result["type"] == "create_entry"
     assert result["options"]["weather_entity"] == WEATHER and result["options"]["frost_temperature"] == 7.0
+
+
+async def test_weather_now_and_sensor_in_two_hours(hass: HomeAssistant, freezer):
+    """Scenario: Sensor for the temperature in 2 hours."""
+    early_morning(hass, freezer)
+    calls = add_weather(hass, 8.0)
+    ahead = {"device_class": "temperature", "unit_of_measurement": "°C"}
+    hass.states.async_set("sensor.in_two_hours", "4.0", ahead)
+    glob = add_global(hass)
+    hass.config_entries.async_update_entry(
+        glob, options={"outdoor_sensor": WEATHER, "weather_entity": "sensor.in_two_hours"}
+    )
+    entry = await setup_room(hass, outdoor=20.0)
+    room = entry.runtime_data
+    await tick(hass, freezer, 6)
+    assert room.outdoor == 8.0 and room.outdoor_ahead == 6.0 and calls == []
+    assert hass.states.get(DEMAND).attributes["forecast_used"] is True
+    hass.states.async_set("sensor.in_two_hours", "unavailable", ahead)
+    await hass.async_block_till_done()
+    assert room.outdoor_ahead == 8.0
+
+
+async def test_same_weather_entity_for_both(hass: HomeAssistant, freezer):
+    early_morning(hass, freezer)
+    add_weather(hass, 8.0, change_per_hour=-2.0)
+    hass.config_entries.async_update_entry(
+        add_global(hass), options={"outdoor_sensor": WEATHER, "weather_entity": WEATHER}
+    )
+    entry = await setup_room(hass, outdoor=20.0)
+    await tick(hass, freezer, 6)
+    room = entry.runtime_data
+    assert room.outdoor == 8.0 and abs(room.outdoor_ahead - 6.0) < 0.05
+
+
+async def test_global_form_takes_sensor_or_weather_in_both(hass: HomeAssistant):
+    """Scenario: Only the later temperature chosen."""
+    add_weather(hass)
+    rest = {"preheat": {}, "exercise": {}}
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "global_settings"})
+    result = await flow.async_configure(result["flow_id"], {"weather_entity": "sensor.in_two_hours", **rest})
+    assert result["errors"] == {"outdoor_sensor": "outdoor_now_missing"}
+    result = await flow.async_configure(
+        result["flow_id"], {"outdoor_sensor": WEATHER, "weather_entity": "sensor.in_two_hours", **rest}
+    )
+    assert result["type"] == "create_entry"
+    assert result["options"]["outdoor_sensor"] == WEATHER
+    assert result["options"]["weather_entity"] == "sensor.in_two_hours"

@@ -32,10 +32,26 @@ For each TRV, the setup SHALL ask only for the maximum onboard temperature (°C,
 - **WHEN** the check around a suggested crack point finds no flow
 - **THEN** a search from the search start follows
 
+### Requirement: Shared preset temperatures
+The global settings SHALL hold the comfort, eco and away temperatures (defaults 21, 20 and 18 °C). They MUST apply to every room without its own temperature for that preset. A room's basic settings SHALL accept its own, and MUST show the shared value.
+
+#### Scenario: Shared preset temperature
+- **WHEN** the user sets comfort to 22 °C in the global settings
+- **THEN** every room without its own comfort temperature uses 22 °C
+
+#### Scenario: A room's own temperature
+- **GIVEN** a room with its own comfort temperature of 20.5 °C
+- **WHEN** the shared comfort temperature changes
+- **THEN** the room keeps 20.5 °C
+
+#### Scenario: Back to the shared temperature
+- **WHEN** the user empties the room's own comfort temperature
+- **THEN** the room uses the shared one
+
 ### Requirement: Basic settings
 The room's options SHALL offer a basic settings form. It MUST hold:
 - the room sensor, and whether the room uses the global outdoor sensor;
-- the comfort, eco and away temperatures;
+- the room's own comfort, eco and away temperatures, each optional;
 - the scheduler entities, and the on and off presets for a schedule helper;
 - preheating on or off;
 - each TRV's maximum onboard temperature.

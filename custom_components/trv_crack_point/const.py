@@ -7,6 +7,7 @@ from typing import Final
 DOMAIN: Final = "trv_crack_point"
 PLATFORMS: Final = ["climate", "number", "sensor", "switch", "button"]
 CONFIG_VERSION: Final = 2
+CONFIG_MINOR_VERSION: Final = 2  # 2: a room stores only its own preset temperatures
 
 # ---------------------------------------------------------------- room entry data
 CONF_NAME: Final = "name"
@@ -94,10 +95,9 @@ PRESET_NONE: Final = "none"
 PRESETS: Final = [PRESET_COMFORT, PRESET_ECO, PRESET_AWAY]
 PRESET_KEYS: Final = {PRESET_COMFORT: CONF_COMFORT, PRESET_ECO: CONF_ECO, PRESET_AWAY: CONF_AWAY}
 
+# Preset temperatures: in the global settings, and optionally a room's own.
+PRESET_DEFAULTS: Final[dict] = {CONF_COMFORT: 21.0, CONF_ECO: 20.0, CONF_AWAY: 18.0}
 BASIC_DEFAULTS: Final[dict] = {
-    CONF_COMFORT: 21.0,
-    CONF_ECO: 20.0,
-    CONF_AWAY: 18.0,
     CONF_HELPER_ON_PRESET: PRESET_COMFORT,
     CONF_HELPER_OFF_PRESET: PRESET_ECO,
     CONF_PREHEAT_ON: True,
@@ -164,7 +164,7 @@ GLOBAL_SECTIONS: Final[dict[str, dict]] = {
 EXPERT_OPTIONAL: Final = {"learning": [CONF_RESTING_OVERRIDE, CONF_HEAT_SOURCE]}
 EXPERT_DEFAULTS: Final[dict] = {k: v for sec in EXPERT_SECTIONS.values() for k, v in sec.items()}
 GLOBAL_DEFAULTS: Final[dict] = {k: v for sec in GLOBAL_SECTIONS.values() for k, v in sec.items()}
-DEFAULT_OPTIONS: Final[dict] = {**BASIC_DEFAULTS, **EXPERT_DEFAULTS, **GLOBAL_DEFAULTS}
+DEFAULT_OPTIONS: Final[dict] = {**PRESET_DEFAULTS, **BASIC_DEFAULTS, **EXPERT_DEFAULTS, **GLOBAL_DEFAULTS}
 
 # Learning status values (per TRV)
 STATUS_IDLE: Final = "idle"

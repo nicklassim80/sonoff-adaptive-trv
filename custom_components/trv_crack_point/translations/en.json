@@ -5,7 +5,7 @@
         "title": "Sonoff Adaptive TRV",
         "menu_options": {
           "room": "Add a room",
-          "global_settings": "Global settings (outdoor temperature, frost protection, preheating and valve exercise)"
+          "global_settings": "Global settings (outdoor temperature, comfort, eco and away, frost protection, preheating and valve exercise)"
         }
       },
       "room": {
@@ -28,11 +28,17 @@
         "data": {
           "outdoor_sensor": "Outdoor temperature now",
           "weather_entity": "Outdoor temperature in 2 hours",
+          "comfort_temperature": "Comfort",
+          "eco_temperature": "Eco",
+          "away_temperature": "Away",
           "frost_temperature": "Frost protection temperature"
         },
         "data_description": {
-          "outdoor_sensor": "Your outdoor temperature sensor. Leave it empty to take the temperature now from the weather service below. Valve exercise uses it too.",
-          "weather_entity": "A weather service with an hourly forecast. Rooms heat and preheat by both: the temperature now and how it changes over the next 2 hours. Without it, only the temperature now counts.",
+          "outdoor_sensor": "A weather service or an outdoor temperature sensor. Valve exercise uses it too.",
+          "weather_entity": "A weather service with an hourly forecast (recommended), or a sensor that shows the temperature in 2 hours. Rooms heat and preheat by both: the temperature now and how it changes. Without it, only the temperature now counts.",
+          "comfort_temperature": "Target of preset comfort. A room can have its own in its basic settings.",
+          "eco_temperature": "Target of preset eco. A room can have its own in its basic settings.",
+          "away_temperature": "Target of preset away. A room can have its own in its basic settings.",
           "frost_temperature": "A room that is switched off still heats when it gets colder than this."
         },
         "sections": {
@@ -97,7 +103,8 @@
       "already_in_room": "This TRV is already in this room.",
       "opening_disabled": "The valve opening degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
       "closing_disabled": "The valve closing degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
-      "no_hourly_forecast": "This weather entity has no hourly forecast. Pick another one."
+      "no_hourly_forecast": "This weather entity has no hourly forecast. Pick another one.",
+      "outdoor_now_missing": "Pick the temperature now too. A sensor for the temperature in 2 hours cannot replace it."
     },
     "create_entry": {
       "created": "The room thermostat is **{thermostat}**.\n\n- In Zigbee2MQTT keep each TRV's temperature sensor on **internal** and its calibration at 0.\n- The TRVs' own setpoints are taken over: they show the room target, and turning a TRV's knob sets the room target.\n- Point any scheduler (HACS Scheduler or a schedule helper) at the room thermostat, then pick it in the room's basic settings."
@@ -122,9 +129,9 @@
         "description": "The fields named after a TRV are its maximum onboard temperature.",
         "data": {
           "room_sensor": "Room temperature sensor",
-          "comfort_temperature": "Comfort",
-          "eco_temperature": "Eco",
-          "away_temperature": "Away",
+          "comfort_temperature": "Comfort in this room",
+          "eco_temperature": "Eco in this room",
+          "away_temperature": "Away in this room",
           "schedulers": "Schedulers",
           "helper_on_preset": "Schedule helper on",
           "helper_off_preset": "Schedule helper off",
@@ -133,9 +140,9 @@
         },
         "data_description": {
           "room_sensor": "Regulation uses this sensor.",
-          "comfort_temperature": "Target of preset comfort.",
-          "eco_temperature": "Target of preset eco.",
-          "away_temperature": "Target of preset away.",
+          "comfort_temperature": "Leave empty to follow the global settings, now {comfort_temperature} °C.",
+          "eco_temperature": "Leave empty to follow the global settings, now {eco_temperature} °C.",
+          "away_temperature": "Leave empty to follow the global settings, now {away_temperature} °C.",
           "schedulers": "HACS Scheduler schedules acting on this room's thermostat, or schedule helpers.",
           "helper_on_preset": "Preset while a schedule helper is on.",
           "helper_off_preset": "Preset while a schedule helper is off.",
@@ -284,11 +291,17 @@
         "data": {
           "outdoor_sensor": "Outdoor temperature now",
           "weather_entity": "Outdoor temperature in 2 hours",
+          "comfort_temperature": "Comfort",
+          "eco_temperature": "Eco",
+          "away_temperature": "Away",
           "frost_temperature": "Frost protection temperature"
         },
         "data_description": {
-          "outdoor_sensor": "Your outdoor temperature sensor. Leave it empty to take the temperature now from the weather service below. Valve exercise uses it too.",
-          "weather_entity": "A weather service with an hourly forecast. Rooms heat and preheat by both: the temperature now and how it changes over the next 2 hours. Without it, only the temperature now counts.",
+          "outdoor_sensor": "A weather service or an outdoor temperature sensor. Valve exercise uses it too.",
+          "weather_entity": "A weather service with an hourly forecast (recommended), or a sensor that shows the temperature in 2 hours. Rooms heat and preheat by both: the temperature now and how it changes. Without it, only the temperature now counts.",
+          "comfort_temperature": "Target of preset comfort. A room can have its own in its basic settings.",
+          "eco_temperature": "Target of preset eco. A room can have its own in its basic settings.",
+          "away_temperature": "Target of preset away. A room can have its own in its basic settings.",
           "frost_temperature": "A room that is switched off still heats when it gets colder than this."
         },
         "sections": {
@@ -337,7 +350,8 @@
       "already_in_room": "This TRV is already in this room.",
       "opening_disabled": "The valve opening degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
       "closing_disabled": "The valve closing degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
-      "no_hourly_forecast": "This weather entity has no hourly forecast. Pick another one."
+      "no_hourly_forecast": "This weather entity has no hourly forecast. Pick another one.",
+      "outdoor_now_missing": "Pick the temperature now too. A sensor for the temperature in 2 hours cannot replace it."
     },
     "abort": {
       "no_trvs": "This room has no TRVs."

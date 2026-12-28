@@ -51,6 +51,7 @@ from .const import (
     CONF_TRVS,
     DEFAULT_OPTIONS,
     GLOBAL_DEFAULTS,
+    PRESET_DEFAULTS,
     DOMAIN,
     EXERCISE_STAGGER_S,
     FORECAST_REFRESH_S,
@@ -92,23 +93,26 @@ def global_entry(hass: HomeAssistant) -> ConfigEntry | None:
 
 
 def outdoor_sensor(hass: HomeAssistant) -> str | None:
-    """The outdoor sensor chosen in the global settings, if any."""
+    """The outdoor temperature now chosen in the global settings: a sensor or a weather entity."""
     entry = global_entry(hass)
     return entry.options.get(CONF_OUTDOOR_SENSOR) if entry is not None else None
 
 
 def weather_entity(hass: HomeAssistant) -> str | None:
-    """The weather entity chosen in the global settings, if any."""
+    """The outdoor temperature in 2 hours chosen in the global settings: a weather entity or a sensor."""
     entry = global_entry(hass)
     return entry.options.get(CONF_WEATHER) if entry is not None else None
 
 
 def room_options(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
-    """Everything the room runs with: defaults, its own options, and the settings shared by all rooms."""
+    """Everything the room runs with: defaults, its own options, and the settings shared by all rooms.
+
+    A room's own preset temperatures win over the global ones."""
     glob = global_entry(hass)
     own = {k: v for k, v in entry.options.items() if k not in GLOBAL_DEFAULTS}
     shared = {k: v for k, v in glob.options.items() if k in GLOBAL_DEFAULTS} if glob else {}
-    return {**DEFAULT_OPTIONS, **own, **shared}
+    presets = {k: v for k, v in glob.options.items() if k in PRESET_DEFAULTS} if glob else {}
+    return {**DEFAULT_OPTIONS, **presets, **own, **shared}
 
 
 def trv_key(entry_id: str, trv_entity: str) -> str:
@@ -280,9 +284,9 @@ class RoomController:
         elif self._room_ok_at is None or now - self._room_ok_at > ROOM_SENSOR_HOLD_S:
             self.room_temperature = None
         entity = self.outdoor_entity
-        self.outdoor_reading = _value(self.hass.states.get(entity)) if entity else None
-        if self.outdoor_reading is None:
-            self.outdoor_reading = self._weather_now()
+        self.outdoor_reading = self._outdoor_value(entity)
+        if self.outdoor_reading is None and self._forecast_from_weather:
+            self.outdoor_reading = self._outdoor_value(self.weather_entity)
         self.outdoor = self.outdoor_reading if self.options.get(CONF_USE_OUTDOOR, True) else None
         self.outdoor_ahead = self.outdoor
         if self.outdoor is not None:
@@ -290,25 +294,42 @@ class RoomController:
 
     def forecast_change(self, now: float) -> float | None:
         """Mean outdoor change expected over the forecast hours, or None without a forecast."""
-        return self.forecast.change(now, float(self.options[CONF_FORECAST_H]))
+        hours = float(self.options[CONF_FORECAST_H])
+        if self._forecast_from_weather or hours <= 0:
+            return self.forecast.change(now, hours)
+        # A sensor holds one expected value: with an even change, the mean change is half of it.
+        ahead = self._outdoor_value(self.weather_entity)
+        return None if ahead is None or self.outdoor_reading is None else (ahead - self.outdoor_reading) / 2
+
+    @property
+    def _forecast_from_weather(self) -> bool:
+        return (self.weather_entity or "").startswith("weather.")
 
     def _weather_celsius(self, value: Any) -> float:
         state = self.hass.states.get(self.weather_entity or "")
         unit = state.attributes.get("temperature_unit") if state is not None else None
         return TemperatureConverter.convert(float(value), unit or UnitOfTemperature.CELSIUS, UnitOfTemperature.CELSIUS)
 
-    def _weather_now(self) -> float | None:
-        state = self.hass.states.get(self.weather_entity) if self.weather_entity else None
+    def _outdoor_value(self, entity: str | None) -> float | None:
+        """Temperature in °C of a sensor, or the current temperature of a weather entity."""
+        state = self.hass.states.get(entity) if entity else None
         if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             return None
-        value = state.attributes.get("temperature")
-        return None if value is None else self._weather_celsius(value)
+        weather = entity.startswith("weather.")
+        unit = state.attributes.get("temperature_unit" if weather else "unit_of_measurement")
+        try:
+            value = float(state.attributes.get("temperature") if weather else state.state)
+        except (TypeError, ValueError):
+            return None
+        if unit != UnitOfTemperature.FAHRENHEIT:
+            return value
+        return TemperatureConverter.convert(value, unit, UnitOfTemperature.CELSIUS)
 
     @callback
     def _refresh_forecast(self, now: float) -> None:
         """Fetch the hourly forecast every 30 minutes (5 minutes after a failure)."""
         if (
-            not self.weather_entity
+            not self._forecast_from_weather
             or not self.options.get(CONF_USE_OUTDOOR, True)
             or float(self.options[CONF_FORECAST_H]) <= 0
             or (self._forecast_next is not None and now < self._forecast_next)

@@ -46,9 +46,10 @@ Assistant server (over Samba or SSH), then restart Home Assistant.
 
 Settings → Devices & services → Add integration → **Sonoff Adaptive TRV**.
 
-First choose **Global settings** and pick the **outdoor temperature now** (a sensor) and the
-**outdoor temperature in 2 hours** (a weather entity with an hourly forecast). Rooms use both; each
-is optional. Then set the frost protection temperature (default 7 °C), and
+First choose **Global settings** and pick the **outdoor temperature now** and the
+**outdoor temperature in 2 hours**. Both take a weather entity or a temperature sensor; for the
+second, a weather entity with an hourly forecast is best, and a sensor needs the first filled in. Rooms use both; each
+is optional. Then set the comfort, eco and away temperatures (defaults 21, 20 and 18 °C), the frost protection temperature (default 7 °C), and
 the fine-tuning of preheating and valve exercise. All rooms share them, and valve exercise always uses the
 outdoor temperature. Without an outdoor sensor reading, the weather entity's current temperature
 is used. Change them later with that entry's **Configure**; the rooms then reload.
@@ -74,8 +75,8 @@ mode with preset comfort.
 
 On the integration's page, open the room's gear (the room's device page links there):
 
-- **Basic settings:** room sensor; whether the room uses the outdoor sensor; the comfort, eco and away temperatures (defaults
-  21, 20 and 18 °C); schedulers and the presets used while a schedule helper is on or off;
+- **Basic settings:** room sensor; whether the room uses the outdoor sensor; comfort, eco and away temperatures
+  for this room only (empty = the global ones); schedulers and the presets used while a schedule helper is on or off;
   preheating on or off; each TRV's maximum onboard temperature. Changed preset temperatures apply
   right away.
 - **Expert settings:** everything else, in collapsed sections: valve band, crack point learning,

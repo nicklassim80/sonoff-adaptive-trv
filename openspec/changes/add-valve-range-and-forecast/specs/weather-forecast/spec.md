@@ -13,6 +13,17 @@ The global settings SHALL accept an optional weather entity with an hourly forec
 - **GIVEN** both are chosen and the outdoor sensor is unavailable
 - **THEN** the weather entity's current temperature is used
 
+### Requirement: Free choice of outdoor source
+Both outdoor fields SHALL accept a weather entity or a temperature sensor. A sensor for the temperature in 2 hours SHALL count as an even change from the temperature now, so half the difference is added.
+
+#### Scenario: Sensor for the temperature in 2 hours
+- **GIVEN** a weather entity shows 8 °C now and the chosen sensor shows 4 °C in 2 hours
+- **THEN** the room regulates as if it were 6 °C outside
+
+#### Scenario: Only the later temperature chosen
+- **WHEN** the user picks a sensor for the temperature in 2 hours and nothing for now
+- **THEN** the form asks for the temperature now and nothing is saved
+
 ### Requirement: Forecast in regulation and preheating
 A room that uses the outdoor temperature SHALL regulate and predict preheating with the outdoor temperature now plus the mean forecast change over the next 2 hours (expert setting, 0 = off). Learned heating cycles SHALL keep the measured outdoor temperature.
 
