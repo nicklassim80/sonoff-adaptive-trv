@@ -4,7 +4,8 @@ The range starts at the room's setting and only widens. While `eligible` (full d
 the top of its range, not limited) and the onboard temperature has been level for the hold time,
 a trial opens a third further. If the onboard temperature then rises by `gain_k` within the hold
 time the wider range is kept; if not, the old range returns and the next trial waits a week.
-A trial that is cut short changes nothing, unless the gain was already reached.
+A trial that is cut short changes nothing, unless the gain was already reached. A range that heats the
+TRV to its onboard limit is taken back at once, and the next trial waits a week.
 """
 
 from __future__ import annotations
@@ -93,6 +94,17 @@ class ValveRange:
         self.trial, self._base, self._since = wider, raw, now
         self._temps.clear()
         return STARTED
+
+    def too_hot(self, now: float, allowed: int, default: int, settings: RangeSettings) -> bool:
+        """The top of the range reached the onboard limit: go back to `allowed`. True when the range changed."""
+        before = self.current(default)
+        if not self.auto or allowed >= before or before <= default:
+            return False
+        if self.span is not None:
+            self.span = max(default, min(self.span, allowed))
+        self._reset()
+        self.next_trial_at = now + settings.retry_s
+        return self.current(default) != before
 
     def _stop(self, raw: float | None, settings: RangeSettings) -> str | None:
         if self.trial is None:

@@ -60,7 +60,7 @@ CONF_SEARCH_MAX: Final = "search_max"
 CONF_RESTING_OVERRIDE: Final = "resting_difference_override"
 CONF_HEAT_SOURCE: Final = "heat_source_entity"
 CONF_LIMIT_MARGIN: Final = "limit_margin"
-CONF_LIMIT_STEP_MIN: Final = "limit_step_minutes"
+CONF_LIMIT_SETTLE_MIN: Final = "limit_settle_minutes"
 # Regulation
 CONF_CYCLE_MIN: Final = "cycle_minutes"
 CONF_DEADBAND_K: Final = "deadband"
@@ -133,7 +133,7 @@ EXPERT_SECTIONS: Final[dict[str, dict]] = {
         CONF_SEARCH_START: 5,
         CONF_SEARCH_MAX: 40,
         CONF_LIMIT_MARGIN: 2.0,
-        CONF_LIMIT_STEP_MIN: 10,
+        CONF_LIMIT_SETTLE_MIN: 45,
     },
     "regulation": {
         CONF_CYCLE_MIN: 5,

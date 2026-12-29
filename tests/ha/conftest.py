@@ -19,6 +19,11 @@ if sys.platform == "win32":
 
     pytest_socket.disable_socket = lambda *args, **kwargs: None
 
+    # The test clients' DNS library refuses Windows' event loop; they only talk to this machine.
+    import aiohttp
+
+    aiohttp.connector.DefaultResolver = aiohttp.ThreadedResolver
+
 
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):

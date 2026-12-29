@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components"
 from core.gating import GateInputs, gate  # noqa: E402
 from core.learner import EVENT_CHANGED, Learner, LearnerSettings, Sample  # noqa: E402
 from core.limiter import Limiter  # noqa: E402
-from core.mapping import Band, apply_cap, map_demand  # noqa: E402
+from core.mapping import Band, map_demand  # noqa: E402
 
 MIN = 60.0
 
@@ -97,8 +97,7 @@ def simulate(
         band = Band(learner.crack)
         raw = round(cover / p.sensor_step) * p.sensor_step
         mapped = map_demand(demand, band)
-        cap = limiter.update(t, raw, limit_c, 2.0, 600.0, mapped, band.closed)
-        applied = apply_cap(mapped, cap)
+        applied = limiter.update(t, raw, limit_c, 2.0, 2700.0, mapped, band)
 
         ok, reason = gate(
             GateInputs(
@@ -108,7 +107,7 @@ def simulate(
                 target=target,
                 raw=raw,
                 external_sensor=False,
-                limiting=limiter.is_limiting(mapped),
+                limiting=applied < mapped,
                 heat_source_on=None,
                 calibrating=False,
                 recalibrating=False,

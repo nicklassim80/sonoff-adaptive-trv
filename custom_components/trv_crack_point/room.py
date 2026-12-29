@@ -27,6 +27,7 @@ from .const import (
     CONF_FORECAST_H,
     CONF_FROST_C,
     DEFAULT_FROST_C,
+    DEFAULT_LIMIT,
     CONF_HELPER_OFF_PRESET,
     CONF_HELPER_ON_PRESET,
     CONF_KI,
@@ -63,6 +64,7 @@ from .const import (
     FORECAST_RETRY_S,
     ISSUE_ROOM_SENSOR,
     PRESET_COMFORT,
+    PRESET_ECO,
     PRESET_KEYS,
     PRESET_NONE,
     ROOM_SENSOR_HOLD_S,
@@ -92,6 +94,18 @@ def global_frost(hass: HomeAssistant) -> float:
     return float(entry.options.get(CONF_FROST_C, DEFAULT_FROST_C)) if entry else DEFAULT_FROST_C
 
 
+def global_limit(hass: HomeAssistant) -> float:
+    """Highest onboard temperature of every TRV without its own limit."""
+    entry = global_entry(hass)
+    return float(entry.options.get(CONF_LIMIT, DEFAULT_LIMIT)) if entry else DEFAULT_LIMIT
+
+
+def own_limit(hass: HomeAssistant, cfg: dict[str, Any], value: float | None) -> dict[str, Any]:
+    """The TRV's settings with its own limit `value`; empty or equal to the global limit follows that one."""
+    kept = {k: v for k, v in cfg.items() if k != CONF_LIMIT}
+    return kept if value is None or float(value) == global_limit(hass) else {**kept, CONF_LIMIT: float(value)}
+
+
 def global_entry(hass: HomeAssistant) -> ConfigEntry | None:
     return next(
         (e for e in hass.config_entries.async_entries(DOMAIN) if e.data.get(CONF_KIND) == KIND_GLOBAL), None
@@ -118,7 +132,7 @@ def room_options(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
     own = {k: v for k, v in entry.options.items() if k not in GLOBAL_DEFAULTS}
     shared = {k: v for k, v in glob.options.items() if k in GLOBAL_DEFAULTS} if glob else {}
     presets = {k: v for k, v in glob.options.items() if k in PRESET_DEFAULTS} if glob else {}
-    return {**DEFAULT_OPTIONS, **presets, **own, **shared}
+    return {**DEFAULT_OPTIONS, CONF_LIMIT: global_limit(hass), **presets, **own, **shared}
 
 
 def trv_key(entry_id: str, trv_entity: str) -> str:
@@ -183,6 +197,7 @@ class RoomController:
         self.anticipation_min: float | None = None
         self._exercise_at: float | None = None
         self._exercising_key: str | None = None
+        self._eco_after_calibration = False  # switched to eco since the running calibrations began
         self.climate_entity_id: str | None = None
         self._early_lines: list[tuple[str, TrvController | None]] | None = []  # until the entities exist
 
@@ -245,6 +260,7 @@ class RoomController:
             self.model = PreheatModel.from_dict(stored.get("preheat"))
             self.roomlog = RoomLog.from_dict(stored.get("log"))
             self.frost_active = bool(stored.get("frost_active", False))
+            self._eco_after_calibration = bool(stored.get("eco_after_calibration", False))
             if self.window_settings.enabled:
                 self.window.until = stored.get("window_until")
         if self.preset != PRESET_NONE:
@@ -584,10 +600,10 @@ class RoomController:
 
     @callback
     def set_trv_limit(self, trv: TrvController, value: float) -> None:
-        trvs = [dict(c) for c in self.options.get(CONF_TRVS, [])]
-        for c in trvs:
-            if c[CONF_TRV] == trv.trv:
-                c[CONF_LIMIT] = float(value)
+        trvs = [
+            own_limit(self.hass, c, value) if c[CONF_TRV] == trv.trv else c for c in self.options.get(CONF_TRVS, [])
+        ]
+        trv.cfg = own_limit(self.hass, trv.cfg, value)
         self.options[CONF_TRVS] = trvs
         self.hass.config_entries.async_update_entry(self.entry, options={**self.entry.options, CONF_TRVS: trvs})
 
@@ -598,7 +614,6 @@ class RoomController:
             trv = self.trvs.get(trv_key(self.entry.entry_id, cfg[CONF_TRV]))
             if trv is not None:
                 trv.cfg = cfg
-                trv.limit = float(cfg.get(CONF_LIMIT, trv.limit))
         if self.preset != PRESET_NONE:
             temperature = self.preset_temperature(self.preset)
             if temperature is not None and temperature != self.target:
@@ -755,6 +770,26 @@ class RoomController:
 
     # ------------------------------------------------------------------ TRV coordination
 
+    def others_calibrating(self, trv: TrvController) -> bool:
+        return any(t is not trv and t.calibration is not None and t.calibration.active for t in self.trvs.values())
+
+    def calibration_started(self, trv: TrvController) -> None:
+        if not self.others_calibrating(trv):
+            self._eco_after_calibration = False
+
+    def calibration_found(self, trv: TrvController) -> None:
+        """The first crack point found takes the room down to eco, so its heat disturbs the other TRVs less.
+
+        Only once: a preset or target chosen after that stays, also when the next TRV is done."""
+        eco = self.preset_temperature(PRESET_ECO)
+        if self._eco_after_calibration or not self.heating:
+            return
+        self._eco_after_calibration = True
+        if eco is not None and self.target > eco:
+            self.set_preset(PRESET_ECO, source=f"{trv.name} calibrated")
+        else:
+            self._save()
+
     def exercise_slot_free(self, trv: TrvController) -> bool:
         if self._exercising_key is not None and self._exercising_key != trv.key:
             return False
@@ -866,6 +901,7 @@ class RoomController:
             "target": self.target,
             "preheat_enabled": self.preheat_enabled,
             "frost_active": self.frost_active,
+            "eco_after_calibration": self._eco_after_calibration,
             "window_until": self.window.until,
             "regulator": self.regulator.to_dict(),
             "preheat": self.model.to_dict(),

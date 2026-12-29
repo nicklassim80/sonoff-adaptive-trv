@@ -72,6 +72,37 @@ async def test_range_widens_for_one_trv_and_survives_restart(hass: HomeAssistant
     assert trv_of(entry, A).valve_range == 3 and trv_of(entry, B).valve_range == 2
 
 
+async def test_range_that_overheats_is_taken_back(hass: HomeAssistant, freezer):
+    """Scenario: Range reaches the onboard limit."""
+    entry = await setup_room(hass, room=18.0)
+    calls = follow_writes(hass)
+    a = trv_of(entry)
+    a.range.span = 5
+    set_onboard(hass, 28.0)
+    fix_demand(entry, 100)
+    await tick(hass, freezer, 1)
+    top = a.learner.crack + 5
+    assert a.applied == top
+    calls.clear()
+    set_onboard(hass, a.limit)
+    await hass.async_block_till_done()
+    assert a.applied == top - 1 and a.valve_range == 4 and a.range.next_trial_at is not None
+    await tick(hass, freezer, 5)
+    assert a.applied == top - 1 and not a.limited
+    assert any("too hot" in str(line.get("message")) for line in entry.runtime_data.roomlog.lines)
+
+
+async def test_no_trial_close_to_the_limit(hass: HomeAssistant, freezer):
+    """Scenario: Close to the onboard limit."""
+    entry = await setup_room(hass, room=18.0)
+    follow_writes(hass)
+    a = trv_of(entry)
+    set_onboard(hass, a.limit - 1.5)
+    fix_demand(entry, 100)
+    await tick(hass, freezer, 40)
+    assert a.range.trial is None and a.valve_range == 2
+
+
 async def test_narrow_valve_returns(hass: HomeAssistant, freezer):
     """Scenario: Narrow valve."""
     entry = await setup_room(hass, room=18.0)

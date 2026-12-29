@@ -1,6 +1,5 @@
 """specs/valve-range: Automatic widening, Range set by hand, Moves scale with the range."""
 
-from core.limiter import Limiter
 from core.mapping import Band, CalmStepper
 from core.preheat import Cycle, PreheatModel, PreheatSettings
 from core.valverange import KEPT, NO_GAIN, STARTED, STOPPED, RangeSettings, ValveRange
@@ -95,9 +94,28 @@ def test_wide_band_rests_as_long_as_a_narrow_one():
         assert s.update(d, band, 1e5 + i * 1800, 10, 1800) == 25
 
 
-def test_limit_step_scales():
-    lim = Limiter()
-    assert lim.update(0, 36.0, 35.0, 2.0, 600, 31, 19, step=4) == 27
+def test_range_that_reaches_the_limit_is_taken_back():
+    r = ValveRange(span=5)
+    assert r.too_hot(0, 4, 2, S)
+    assert r.current(2) == 4 and r.next_trial_at == S.retry_s
+    assert not r.too_hot(60, 4, 2, S)
+    assert run(r, 0, 120, lambda m: 22.0) == []
+
+
+def test_trial_that_reaches_the_limit_is_dropped_even_with_a_gain():
+    r = ValveRange()
+    run(r, 0, 31, lambda m: 25.0)
+    assert r.trial == 3
+    assert r.too_hot(31 * MIN, 2, 2, S)
+    assert r.trial is None and r.current(2) == 2 and r.next_trial_at is not None
+    assert r.tick(32 * MIN, 26.5, False, 2, S) is None
+
+
+def test_limit_leaves_default_and_manual_ranges_alone():
+    assert not ValveRange().too_hot(0, 1, 2, S)
+    r = ValveRange()
+    r.set_manual(6)
+    assert not r.too_hot(0, 4, 2, S) and r.current(2) == 6
 
 
 def test_preheat_forgets_slower_cycles_once_there_is_a_new_one():

@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, Event, State, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
@@ -31,7 +31,7 @@ from .const import (
     CONF_LEAK_K,
     CONF_LIMIT,
     CONF_LIMIT_MARGIN,
-    CONF_LIMIT_STEP_MIN,
+    CONF_LIMIT_SETTLE_MIN,
     CONF_MIN_MOVE_MIN,
     CONF_NO_FLOW_K,
     CONF_OPEN_SPAN,
@@ -49,7 +49,6 @@ from .const import (
     CONF_SETTLE_MIN,
     CONF_TRV,
     CONF_TRVS,
-    DEFAULT_LIMIT,
     DOMAIN,
     EVENT_CRACK_CHANGED,
     HEAT_SOURCE_ON_STATES,
@@ -87,13 +86,12 @@ from .core.mapping import (
     CalmStepper,
     MoveCounter,
     WriteGate,
-    apply_cap,
     pair_reported,
     valve_pair,
 )
 from .core.onboard import OnboardReading
 from .core.valverange import KEPT, NO_GAIN, STARTED, RangeSettings, ValveRange
-from .discovery import discover
+from .discovery import discover, entity_name
 from .saver import Saver
 
 if TYPE_CHECKING:
@@ -141,7 +139,6 @@ class TrvController:
         self.closing_entity: str | None = cfg.get(CONF_CLOSING)
         self.calibration_entity: str | None = cfg.get(CONF_CALIBRATION)
         self.sensor_select_entity: str | None = cfg.get(CONF_SENSOR_SELECT)
-        self.limit: float = float(cfg.get(CONF_LIMIT, DEFAULT_LIMIT))
 
         self._saver = Saver(self.hass, f"{DOMAIN}.{key}", self._as_dict)
         initial = cfg.get(CONF_CRACK)
@@ -161,6 +158,9 @@ class TrvController:
 
         self.mapped: int | None = None
         self.applied: int | None = None
+        self.moved_to: int | None = None  # the opening now, since when, and the onboard temperature then
+        self.moved_at: float | None = None
+        self.moved_temp: float | None = None
         self.reading = OnboardReading(None, 0.0, False)
         self.calibration: Calibration | None = None
         self.calibration_note: str | None = None
@@ -192,9 +192,14 @@ class TrvController:
         return self.room.options[key]
 
     @property
+    def limit(self) -> float:
+        """This TRV's own onboard limit, else the one from the global settings."""
+        own = self.cfg.get(CONF_LIMIT)
+        return float(own if own is not None else self.opt(CONF_LIMIT))
+
+    @property
     def name(self) -> str:
-        state = self.hass.states.get(self.trv)
-        return (state.name if state is not None else None) or self.trv
+        return entity_name(self.hass, self.trv)
 
     def _learner_settings(self) -> LearnerSettings:
         o = self.room.options
@@ -258,10 +263,12 @@ class TrvController:
                 self.calibration_auto = bool(stored.get("calibration_auto"))
                 self.calibration_note = "waiting for the TRV after a restart"
                 self._resume_until = self._now() + RESUME_WAIT_S
+            self.moved_to, self.moved_at, self.moved_temp = stored.get("moved") or (None, None, None)
             sp = stored.get("sent_setpoint")
             self._sent_setpoint = float(sp) if sp is not None else None
         tracked = [e for e in (self.trv, self.opening_entity, self.closing_entity, self.calibration_entity, self.sensor_select_entity) if e]
         self._unsubs.append(async_track_state_change_event(self.hass, tracked, self._on_state_event))
+        self._unsubs.append(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_ha_stop))
         found = discover(self.hass, self.trv)
         self.window_switch = found.open_window if found.open_window not in found.disabled else None
         self.read_onboard()
@@ -338,8 +345,7 @@ class TrvController:
 
     @callback
     def set_limit(self, value: float) -> None:
-        self.limit = float(value)
-        self.room.set_trv_limit(self, self.limit)
+        self.room.set_trv_limit(self, float(value))
         self.evaluate(observe=False)
 
     @callback
@@ -403,7 +409,10 @@ class TrvController:
         reported = _float(trv, "current_temperature") if available(trv) else None
         offset = _float(self.hass.states.get(self.calibration_entity)) if self.calibration_entity else None
         select = self.hass.states.get(self.sensor_select_entity) if self.sensor_select_entity else None
+        before = self.reading.offset
         self.reading = OnboardReading.from_states(reported, offset, select.state if select else None)
+        if self.reading.offset != before and self.calibration is not None:
+            self.calibration.restart_rise()
         self._update_issue(ISSUE_EXTERNAL, self.reading.external)
         if self.reading.external != self._was_external:
             self._was_external = self.reading.external
@@ -425,9 +434,10 @@ class TrvController:
 
     @property
     def limited(self) -> bool:
-        return self.mapped is not None and self.limiter.is_limiting(self.mapped)
+        return self.mapped is not None and self.applied is not None and self.applied < self.mapped
 
     def _start_calibration(self, auto: bool) -> None:
+        self.room.calibration_started(self)
         centre = self.learner.crack if self.learner.calibrated or self.learner.suggested else None
         self.calibration = Calibration(centre, self._now(), self._calibration_settings())
         self.calibration_auto = auto
@@ -516,8 +526,10 @@ class TrvController:
                 step = (self.calibration.phase, self.calibration.opening, self.calibration.start_opening)
                 start = self.calibration.start_opening
                 waited = self.calibration.waiting_since is not None
+                before = self.calibration.step_start_temp
+                lows = self.calibration.lows
                 in_place = self._valve_at(self.calibration.opening)
-                outcome = self.calibration.tick(now, raw, self.limit, in_place)
+                outcome = self.calibration.tick(now, raw, self.limit, in_place, room)
                 waiting = outcome is None and self.calibration.waiting_since is not None
                 if waiting != waited and outcome is None:
                     self.calibration_note = (
@@ -531,11 +543,14 @@ class TrvController:
                         f"then again from {self.calibration.start_opening} %"
                     )
                 if outcome is not None:
+                    if outcome.crack == step[1] and lows:
+                        self._log(f"water flows at {step[1]} % (onboard {min(lows):.1f} → {raw:.1f} °C)")
                     self._finish_calibration(outcome)
                 elif step != (self.calibration.phase, self.calibration.opening, self.calibration.start_opening):
                     if self.calibration.opening > step[1]:
                         why = f"no flow at {step[1]} %" if step[1] else "the radiator has cooled"
-                        self._log(f"{why} (onboard {raw:.1f} °C): valve opens to {self.calibration.opening} %")
+                        change = f"{raw:.1f}" if before is None else f"{before:.1f} → {raw:.1f}"
+                        self._log(f"{why} (onboard {change} °C): valve opens to {self.calibration.opening} %")
                     self._save()
             if self.calibration is not None and self.calibration.active:
                 self.mapped = self.applied = self.calibration.opening
@@ -560,18 +575,15 @@ class TrvController:
             float(self.opt(CONF_MIN_MOVE_MIN)) * 60,
             bypass=bypass,
         )
-        cap = self.limiter.update(
-            now,
-            raw,
-            self.limit,
-            float(self.opt(CONF_LIMIT_MARGIN)),
-            float(self.opt(CONF_LIMIT_STEP_MIN)) * 60,
-            self.mapped,
-            band.closed,
-            band.move_step,
+        if self.room.others_calibrating(self):  # as little heat as possible while they measure
+            self.mapped = min(self.mapped, band.crack_clamped)
+        margin = float(self.opt(CONF_LIMIT_MARGIN))
+        applied = self.limiter.update(
+            now, raw, self.limit, margin, float(self.opt(CONF_LIMIT_SETTLE_MIN)) * 60, self.mapped, band
         )
-        applied = apply_cap(self.mapped, cap)
-        limiting = self.limiter.is_limiting(self.mapped)
+        if self.limiter.too_hot is not None:
+            self._too_hot(self.limiter.too_hot, now, band, raw)
+        limiting = applied < self.mapped
         move_cause = CAUSE_LIMIT if limiting and applied != self.applied else cause
         self.applied = applied
         if limiting != self._was_limiting:
@@ -621,6 +633,22 @@ class TrvController:
         self._write(self.applied, now, move_cause)
         self.notify()
 
+    def _range_settings(self) -> RangeSettings:
+        return RangeSettings(
+            hold_time_s=float(self.opt(CONF_HOLD_MIN)) * 60,
+            gain_k=float(self.opt(CONF_RANGE_GAIN_K)),
+            max_span=min(int(self.opt(CONF_RANGE_MAX)), 100 - self.learner.crack),
+        )
+
+    def _too_hot(self, opening: int, now: float, band: Band, raw: float | None) -> None:
+        """The limiter found an opening that heats the TRV to its limit, or is about to."""
+        self._log(f"{opening} % is too hot (onboard {raw:.1f} °C, limit {self.limit:.1f} °C): at most {self.limiter.ceiling} %")
+        allowed = (self.limiter.ceiling or 0) - band.crack_clamped
+        if self.range.too_hot(now, allowed, int(self.opt(CONF_OPEN_SPAN)), self._range_settings()):
+            self._log(f"valve range back to {self.valve_range} %")
+            self.room.heat_output_changed()
+        self._save()
+
     def _range_tick(self, now: float, demand: float, raw: float | None, band: Band, limiting: bool) -> bool:
         """Widen the valve range by trial at full demand; True when the band in use changed."""
         room = self.room.room_temperature
@@ -634,13 +662,10 @@ class TrvController:
             and raw is not None
             and room is not None
             and raw - room >= RANGE_WARM_K
+            and (self.range.trial is not None or raw < self.limit - float(self.opt(CONF_LIMIT_MARGIN)))
             and self._heat_source_on() is not False
         )
-        settings = RangeSettings(
-            hold_time_s=float(self.opt(CONF_HOLD_MIN)) * 60,
-            gain_k=float(self.opt(CONF_RANGE_GAIN_K)),
-            max_span=min(int(self.opt(CONF_RANGE_MAX)), 100 - self.learner.crack),
-        )
+        settings = self._range_settings()
         before = band.open_span
         event = self.range.tick(now, raw, eligible, int(self.opt(CONF_OPEN_SPAN)), settings)
         if event is None:
@@ -686,6 +711,8 @@ class TrvController:
         self._log(f"calibration finished: {self.calibration_note}")
         self.learner.restart_hold()
         self._save()
+        if outcome.result == RESULT_FOUND:
+            self.room.calibration_found(self)
 
     def _crack_changed(self, data: dict[str, Any]) -> None:
         self.hass.bus.async_fire(EVENT_CRACK_CHANGED, {"room": self.room.entry.entry_id, "trv": self.trv, **data})
@@ -738,8 +765,9 @@ class TrvController:
                 self.room.preheat_invalidate()
             else:
                 top = self.band.full
-                if self.limiter.cap is not None:
-                    top = min(top, self.limiter.cap)
+                cap = self.limiter.cap(self.band)
+                if cap is not None:
+                    top = min(top, cap)
                 await self._send_pair(top, CAUSE_EXERCISE)
                 await asyncio.sleep(delay)
                 self._log(f"daily move to the top of the band ({top} %) and back to {before} %")
@@ -844,6 +872,9 @@ class TrvController:
         self._spawn(self._call("switch", "turn_off", {"entity_id": self.window_switch}))
 
     def _write(self, opening: int | None, now: float, cause: str) -> None:
+        if opening is not None and opening != self.moved_to:
+            self.moved_to, self.moved_at, self.moved_temp = opening, now, self.reading.raw
+            self._save()
         if opening is None or self._writing:
             return
         op_state = self.hass.states.get(self.opening_entity)
@@ -938,7 +969,7 @@ class TrvController:
             "valve_range": self.valve_range,
             "valve_range_trial": self.range.trial is not None,
             "next_valve_range_trial": ts(self.range.next_trial_at),
-            "cap": self.limiter.cap,
+            "cap": self.limiter.cap(self.band),
             "valve_moves": self.moves.summary(dt_util.now().date().isoformat()),
             "last_full_stroke": ts(self.exercise.last_stroke_at),
             "last_daily_move": ts(self.exercise.last_daily_at),
@@ -953,7 +984,7 @@ class TrvController:
             "mapped": self.mapped,
             "applied": self.applied,
             "onboard": None if self.reading.raw is None else round(self.reading.raw, 1),
-            "cap": self.limiter.cap,
+            "cap": self.limiter.cap(self.band),
             "status": self.status,
         }
 
@@ -973,11 +1004,21 @@ class TrvController:
             "calibration": self.calibration.to_dict() if self.calibration and self.calibration.active else None,
             "calibration_auto": self.calibration_auto,
             "sent_setpoint": self._sent_setpoint,
+            "moved": [self.moved_to, self.moved_at, self.moved_temp],
         }
+
+    @callback
+    def _on_ha_stop(self, _event: Event) -> None:
+        """Store when the calibration last ran, or a short restart would look like a long one."""
+        if self.calibration is not None and self.calibration.active:
+            self._save()  # Home Assistant writes it before it exits
 
     def _save(self) -> None:
         """Write soon: something that must survive a power cut changed."""
         self._saver.soon()
+
+    def has_issue(self, issue: str) -> bool:
+        return ir.async_get(self.hass).async_get_issue(DOMAIN, f"{issue}_{self.key}") is not None
 
     def _update_issue(self, issue: str, active: bool, placeholders: dict[str, str] | None = None) -> None:
         issue_id = f"{issue}_{self.key}"

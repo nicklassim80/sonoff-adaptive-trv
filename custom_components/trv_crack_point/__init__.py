@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CONF_AWAY,
@@ -25,12 +27,20 @@ from .const import (
     PRESET_DEFAULTS,
     STORAGE_VERSION,
 )
-from .room import RoomController, room_options, trv_key
+from .panel import add_panel, register_command, remove_panel
+from .room import RoomController, own_limit, room_options, trv_key
 
 type RoomConfigEntry = ConfigEntry[RoomController | None]
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
 # Options applied without a reload.
 LIVE_KEYS = {CONF_COMFORT, CONF_ECO, CONF_AWAY, CONF_USE_OUTDOOR}
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    register_command(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: RoomConfigEntry) -> bool:
@@ -48,6 +58,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RoomConfigEntry) -> bool
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     room.entities_added()
+    await add_panel(hass)
     return True
 
 
@@ -76,11 +87,18 @@ async def async_remove_entry(hass: HomeAssistant, entry: RoomConfigEntry) -> Non
     await Store(hass, STORAGE_VERSION, f"{DOMAIN}.room_{entry.entry_id}").async_remove()
     for cfg in entry.options.get(CONF_TRVS, []):
         await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{trv_key(entry.entry_id, cfg[CONF_TRV])}").async_remove()
+    if not any(e.options.get(CONF_TRVS) for e in hass.config_entries.async_entries(DOMAIN) if e is not entry):
+        remove_panel(hass)
 
 
 async def _async_global_updated(hass: HomeAssistant, entry: RoomConfigEntry) -> None:
-    """The global settings changed: reload every room."""
+    """The global settings changed: reload every room. A TRV limit equal to the global one follows it from now on."""
     for room_entry in hass.config_entries.async_entries(DOMAIN):
+        trvs = room_entry.options.get(CONF_TRVS)
+        if trvs:
+            follow = [own_limit(hass, c, c.get(CONF_LIMIT)) for c in trvs]
+            if follow != trvs:
+                hass.config_entries.async_update_entry(room_entry, options={**room_entry.options, CONF_TRVS: follow})
         if room_entry.state is ConfigEntryState.LOADED and getattr(room_entry, "runtime_data", None) is not None:
             await hass.config_entries.async_reload(room_entry.entry_id)
 

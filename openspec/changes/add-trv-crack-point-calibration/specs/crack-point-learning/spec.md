@@ -142,7 +142,7 @@ Learning SHALL run only when the learning switch is on, the owning thermostat is
 - **THEN** the crack point changes only through manual input or active calibration
 
 ### Requirement: Active calibration
-A calibration SHALL take over the valve, close it fully until the radiator has cooled (under 0.2 K colder in 20 minutes, at most the settle time), then open it to a start opening and raise it by 1 per hold until flow or the top opening. The first opening with flow becomes the crack point and learning centre, marked calibrated. A **check** (crack point calibrated) runs from crack point − 2 up to 40 %; a **search** (not calibrated) from 5 % to 40 %.
+A calibration SHALL take over the valve, close it fully until the radiator has cooled (see "Cooling before a calibration step"), then open it to a start opening and raise it by 1 per hold until flow or the top opening. The first opening with flow becomes the crack point and learning centre, marked calibrated. A **check** (crack point calibrated) runs from crack point − 2 up to 40 %; a **search** (not calibrated) from 5 % to 40 %.
 
 #### Scenario: Successful check
 - **GIVEN** calibrated crack point 21 and the room below target
@@ -156,6 +156,36 @@ A calibration SHALL take over the valve, close it fully until the radiator has c
 #### Scenario: Search finds no flow
 - **WHEN** no hold of a search up to 40 % shows flow
 - **THEN** the crack point is unchanged, a repair issue is raised, normal mapping resumes and the next automatic search waits 24 hours
+
+### Requirement: Cooling before a calibration step
+The radiator SHALL count as cooled when its onboard temperature moved less than 0.2 K in 20 minutes and is less than 3 K above the room, or when the settle time is over. The valve MUST NOT open while the onboard temperature is less than the flow threshold below the onboard limit; when that is still so after the settle time, the calibration MUST stop without a result.
+
+#### Scenario: Hot radiator just closed
+- **GIVEN** a room at 18.5 °C and a radiator that stays at 27.2 °C for 40 minutes after its valve closed
+- **THEN** it does not count as cooled until it has fallen and is steady again
+
+#### Scenario: Radiator never cools
+- **WHEN** the onboard temperature is still at the limit after the settle time
+- **THEN** the calibration stops and the crack point is unchanged
+
+### Requirement: Flow detection in a calibration
+Flow SHALL mean that the onboard temperature is the flow threshold above the lowest one of the current step and the two before it for 5 minutes, or has reached the onboard limit; the hold MUST then end without waiting for the rest of the hold. A changed temperature offset MUST start the comparison over. The logbook SHALL show the onboard temperature before and after each hold.
+
+#### Scenario: Slow heating
+- **GIVEN** 20.0 °C during the hold at 18 % and 20.4 °C at the end of the hold at 19 %
+- **WHEN** the temperature has been 21.1 °C for 5 minutes at 20 %
+- **THEN** the crack point becomes 20
+
+#### Scenario: One odd reading
+- **WHEN** one reading is 2 K higher and the next one is back
+- **THEN** it is not flow and the hold goes on
+
+### Requirement: Rise at the end of a hold
+A hold that ends at least half the flow threshold above its own lowest temperature SHALL go on for up to half a hold more, so its flow is not credited to the next opening.
+
+#### Scenario: Rise in the last minutes
+- **GIVEN** the temperature rose from 18.8 to 19.8 °C in the last 9 minutes of the hold at 19 %
+- **THEN** the hold goes on and the crack point becomes 19, not 20
 
 ### Requirement: Calibration waits for the valve
 Cooling and hold times SHALL only count while the TRV reports the commanded opening; otherwise the phase MUST start over once it does. After 30 minutes without it, the calibration MUST stop without a result and raise a repair issue, and an automatic one retries after an hour.

@@ -29,7 +29,7 @@ async def test_room_with_two_trvs(hass: HomeAssistant):
     assert set(result["data_schema"].schema) == {"onboard_limit", "crack_point"}
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"onboard_limit": 30, "crack_point": 22})
     assert result["description_placeholders"]["trv"] == "Living room right"
-    assert result["data_schema"]({})["onboard_limit"] == 30  # carried over from the first TRV
+    assert result["data_schema"]({}) == {} and result["description_placeholders"]["limit"] == "30"
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"onboard_limit": 40})
     assert result["type"] == "create_entry" and result["title"] == "Living room"
     assert result["description_placeholders"]["thermostat"] == "climate.living_room"
@@ -39,7 +39,7 @@ async def test_room_with_two_trvs(hass: HomeAssistant):
     a, b = trv_of(entry, A), trv_of(entry, B)
     assert a.learner.crack == 22 and a.learner.suggested and not a.learner.calibrated
     assert b.learner.crack == 5 and not b.learner.suggested
-    assert a.limit == 30
+    assert a.limit == 30 and "onboard_limit" not in entry.options["trvs"][0]  # the same: follows the global one
     assert not b.learner.calibrated and b.limit == 40
     assert a.opening_entity == A.opening and a.closing_entity == B.closing.replace("right", "left")
     assert hass.states.get("climate.living_room") is not None
@@ -210,7 +210,7 @@ async def test_global_settings_once(hass: HomeAssistant):
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "global_settings"})
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"outdoor_sensor": OUTDOOR, "window": {}, "preheat": {}, "exercise": {}})
     assert result["type"] == "create_entry"
-    assert result["options"] == {"outdoor_sensor": OUTDOOR, "frost_temperature": 7.0, **PRESET_DEFAULTS, **GLOBAL_DEFAULTS}
+    assert result["options"] == {"outdoor_sensor": OUTDOOR, "frost_temperature": 7.0, "onboard_limit": 30.0, **PRESET_DEFAULTS, **GLOBAL_DEFAULTS}
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     assert result["type"] == "form" and result["step_id"] == "room"  # straight to adding a room
 
@@ -311,3 +311,40 @@ async def test_stored_default_presets_follow_the_global_settings(hass: HomeAssis
 
     assert await async_migrate_entry(hass, entry)
     assert entry.options == {"comfort_temperature": 22.5, "trvs": []} and entry.minor_version == 2
+
+
+async def test_onboard_limit_is_global_with_trv_override(hass: HomeAssistant):
+    """Scenarios: Shared onboard limit; A TRV's own limit; Back to the shared limit."""
+    from .helpers import add_global
+
+    glob = add_global(hass)
+    entry = await setup_room(hass, (A, B))  # both set to 35 in their room
+    limits = lambda: (trv_of(entry, A).limit, trv_of(entry, B).limit)  # noqa: E731
+    room = {
+        "room_sensor": ROOM_SENSOR, "helper_on_preset": "comfort", "helper_off_preset": "eco",
+        "preheat_enabled": True, "use_outdoor": True,
+    }
+
+    async def save(**own):
+        result = await _options(hass, entry, "basic")
+        await hass.config_entries.options.async_configure(result["flow_id"], {**room, **own})
+        await hass.async_block_till_done()
+
+    async def shared(value):
+        hass.config_entries.async_update_entry(glob, options={**glob.options, "onboard_limit": value})
+        await hass.async_block_till_done()
+
+    await save(**{A.climate: 35})  # B emptied
+    assert limits() == (35.0, 30.0)
+    await shared(26.0)
+    assert limits() == (35.0, 26.0)
+    await shared(35.0)  # equal to A's own limit: A follows from now on
+    await shared(27.0)
+    assert limits() == (27.0, 27.0)
+    number = {"entity_id": A.ours("number", "onboard_temperature_limit")}
+    await hass.services.async_call("number", "set_value", {**number, "value": 32}, blocking=True)
+    await hass.async_block_till_done()
+    assert limits() == (32.0, 27.0)
+    await hass.services.async_call("number", "set_value", {**number, "value": 27}, blocking=True)
+    await hass.async_block_till_done()
+    assert "onboard_limit" not in entry.options["trvs"][0]

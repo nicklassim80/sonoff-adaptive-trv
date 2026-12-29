@@ -18,13 +18,16 @@ about ±1 % over time. For each room, this integration:
 - **looks 2 hours ahead** when you give it a weather entity with an hourly forecast.
 - **finds each crack point by itself.** The first time the room is below target while heating, a
   TRV closes until the radiator has cooled (20 min if it is cold, at most 2 h), then opens to 5 % and 1 % more every 30 min until its
-  own sensor rises 1 K. If water already flows at 5 %, it closes again and starts at 1 %. All TRVs of a room do
+  own sensor has risen 1 K, counted from the lowest temperature of the last three steps. If water already flows at 5 %, it closes again and starts at 1 %. All TRVs of a room do
   this at the same time, before they heat, so the room gets little heat meanwhile. This takes a few hours, once per TRV,
   and goes on after a restart of Home Assistant. Until then
   it works from 5 %.
 - **learns the crack point slowly** from the TRV's own sensor under the radiator cover: ±1 % at a
   time, after 3 observations in a row, at most once per 24 h.
-- **limits each TRV's onboard temperature** (default 30 °C) to keep return temperatures low.
+- **limits each TRV's onboard temperature** (default 30 °C) to keep return temperatures low. The limit is a maximum:
+  when the temperature is heading for it within 25 min, the valve goes straight to the next lower opening and remembers it,
+  instead of stepping up and down. It closes if the temperature rises fast,
+  climbs 0.5 °C over the limit or stays there for 45 min (to 0 % if that is not enough), and tries one opening more if the TRV stays 2 °C below the limit for 2 h.
 - **moves the valves as little as possible**, to save battery.
 - **preheats** so scheduled temperatures are reached on time, learning how fast the room heats.
 
@@ -54,7 +57,7 @@ Settings → Devices & services → Add integration → **Sonoff Adaptive TRV**.
 First choose **Global settings** and pick the **outdoor temperature now** and the
 **outdoor temperature in 2 hours**. Both take a weather entity or a temperature sensor; for the
 second, a weather entity with an hourly forecast is best, and a sensor needs the first filled in. Rooms use both; each
-is optional. Then set the comfort, eco and away temperatures (defaults 21, 20 and 18 °C), the frost protection temperature (default 7 °C), and
+is optional. Then set the comfort, eco and away temperatures (defaults 21, 20 and 18 °C), the frost protection temperature (default 7 °C), the maximum onboard temperature of the TRVs (default 30 °C), and
 the fine-tuning of preheating and valve exercise. All rooms share them, and valve exercise always uses the
 outdoor temperature. Without an outdoor sensor reading, the weather entity's current temperature
 is used. Change them later with that entry's **Configure**; the rooms then reload.
@@ -65,7 +68,7 @@ For each room, add an entry there:
 
 1. Enter the room name, pick the room temperature sensor and the room's TRVs, and choose whether
    the room uses the outdoor sensor (for regulation and preheating; on by default).
-2. For each TRV, enter the maximum onboard temperature (default 30 °C) and, if you know it, the
+2. For each TRV, enter its own maximum onboard temperature if it needs one and, if you know it, the
    crack point. It is only a suggestion: the TRV uses it at once, checks from 2 % below it
    the first time the room is below target, and goes on upwards until water flows (at most 40 %).
    Leave it empty to search from 5 % right away.
@@ -93,6 +96,8 @@ On the integration's page, open the room's gear (the room's device page links th
 
 ## Using the thermostat
 
+- **After a calibration** the room goes to eco, and stays there until you or a schedule change it. While other TRVs of the
+  room still calibrate, a finished one opens no further than its crack point.
 - **Presets:** comfort, eco and away set the target to their temperature. Setting a temperature
   directly switches to preset none.
 - **Off:** every TRV goes to its closed position (crack point − 1, not 0, to save motor travel).
@@ -153,6 +158,7 @@ Each TRV starts with a range of 2 % above its crack point (expert setting) and w
   has been level for 30 minutes, it tries a third more (at least 1 %).
 - If the onboard temperature rises at least 0.3 K within 30 minutes, the wider range is kept.
   Otherwise it goes back and waits a week before trying again.
+- It does not try within 2 °C of the onboard limit, and a widened range that reaches the limit is taken back for a week.
 
 This takes days to weeks of cold weather for a valve that needs 10 % or more. If you know the range,
 set **Valve range** on the TRV's device; that turns **Automatic valve range** off for that TRV.
@@ -181,6 +187,13 @@ Against sticking, only when it is below 10 °C outside (global settings):
 A TRV that is busy or unavailable at 09:00 is exercised once it is free that day. A missed monthly
 stroke runs at the next 09:00 when it is cold enough.
 
+## Status page
+
+**TRV status** in the sidebar shows every TRV by room: valve opening, crack point, onboard temperature before and now,
+a 4-hour temperature curve, battery, and what the TRV is doing. While a crack point is being found it shows the
+current opening and when the next step starts. The latest log lines are at the bottom. The page only shows things;
+it changes nothing. It is in English or Danish, after the language of your Home Assistant profile; log lines are in English.
+
 ## Entities
 
 **Room device:** thermostat, demand (with the parts of the demand, fallback, preheat and searching
@@ -193,7 +206,7 @@ cycles learned.
 |---|---|
 | Crack point (number) | Current crack point. Setting it counts as calibrated. |
 | Valve range (number) | How far the TRV opens above its crack point. Setting it turns automatic widening off. |
-| Onboard temperature limit (number) | Maximum TRV onboard temperature. |
+| Onboard temperature limit (number) | Maximum TRV onboard temperature. Set it to the value in the global settings to follow that one. |
 | Onboard temperature (sensor) | TRV reading with the calibration offset removed. |
 | Applied opening (sensor) | The opening actually sent to the TRV. |
 | Learning status (sensor) | Idle, observing, limiting, calibrating, paused or bound reached. Attributes: reason, evidence, last hold, history, calibration, valve moves, last full stroke and daily move. |

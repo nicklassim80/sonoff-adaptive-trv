@@ -34,29 +34,47 @@ Demand 0 % SHALL map to the closed position. Any demand above 0 % SHALL map to a
 - **THEN** the opening sent becomes 23 without waiting for a new demand
 
 ### Requirement: Onboard temperature limit
-Each TRV SHALL have an opening cap, initially unlimited. The applied opening is the lower of the mapped opening and the cap. While the raw onboard temperature is at or above the limit, the cap SHALL drop by 1 per step interval (default 10 min), but not below the closed position. While it is at or below the limit minus the release margin (default 2 K), the cap SHALL rise by 1 per step interval until it no longer limits.
+A radiator answers a valve move only after 20-60 minutes, so the limit MUST use few, direct moves and remember them. The limit is a maximum: the limiter SHALL act on the expected temperature, the last raw onboard temperature plus its rise over the next 25 minutes. When the expected or measured temperature reaches the limit, the TRV SHALL go at once to the next lower opening (1 %, or a quarter of a wide range), which becomes its ceiling: the applied opening is the lower of the mapped opening and the ceiling. Reaching the limit at an opening from the crack point up MUST NOT take the ceiling below the crack point.
+
+The valve SHALL close while the temperature heads for the limit by 0.02 K a minute or more, when it is 0.5 K above the limit, or still at the limit one settle time (default 45 min) after the move; in the last case the ceiling drops once more. Heat still arriving within the settle time after a move down MUST NOT lower the ceiling again. It SHALL reopen straight to the ceiling at the limit minus the release margin (default 2 K), once the temperature no longer rises. When the TRV has been at its ceiling and at or below the release temperature for 2 hours, the ceiling SHALL rise by one opening. If the closed position (crack point − 1) does not cool the TRV, because it is 1 K above the limit or still at the limit one settle time later, the valve SHALL go to 0 %; in the second case the ceiling goes one below the closed position, and when the first case happens twice in a row the ceiling drops by one, also below the crack point. The ceiling SHALL survive a restart and be cleared by a new crack point or limit.
 
 #### Scenario: Limit reached while heating
-- **GIVEN** limit 35 °C, crack point 21 and demand 90 % (mapped opening 23)
-- **WHEN** the raw onboard temperature reaches 35.2 °C
-- **THEN** the applied opening becomes 22, and 21 one step interval later if the temperature is still at or above 35 °C
+- **GIVEN** limit 35 °C, crack point 21 and opening 23
+- **WHEN** the raw onboard temperature reaches 35 °C
+- **THEN** the opening becomes 22 in one move, and stays there while the temperature settles below 35 °C
 
-#### Scenario: Limit holds the valve closed
-- **WHEN** the temperature stays at or above the limit until the cap reaches the closed position
-- **THEN** the applied opening stays at the closed position whatever the demand
+#### Scenario: Heading past the limit
+- **GIVEN** limit 35 °C, opening 23, and a temperature that rises 0.5 K every 15 minutes
+- **WHEN** it reaches 34.5 °C
+- **THEN** the valve closes before the limit is reached, and at 33 °C it opens straight to 22
 
-#### Scenario: Release
-- **GIVEN** the cap is 21
-- **WHEN** the raw onboard temperature falls to 33.0 °C
-- **THEN** the cap rises to 22 after one step interval and keeps rising while the temperature stays at or below 33 °C
+#### Scenario: Still climbing
+- **GIVEN** the ceiling just became 22
+- **WHEN** the temperature reaches 35.5 °C
+- **THEN** the valve closes, and at 33 °C it opens straight to 22
+
+#### Scenario: Crack point too hot
+- **GIVEN** the opening is the crack point 21
+- **WHEN** the temperature reaches the limit
+- **THEN** the valve closes, and at the release temperature it opens to 21
+
+#### Scenario: Valve became more sensitive
+- **GIVEN** crack point 21 and the valve closed at 20 by the limit
+- **WHEN** the TRV is still at the limit 45 minutes later
+- **THEN** the valve goes to 0 %, and at the release temperature it opens to 19
+
+#### Scenario: Ceiling gives too little heat
+- **GIVEN** ceiling 22 and a mapped opening of 23
+- **WHEN** the TRV has been at 22 and at or below 33 °C for 2 hours
+- **THEN** it opens to 23
 
 #### Scenario: Temperature between release and limit
 - **WHEN** the raw onboard temperature is 34 °C with limit 35 °C and margin 2 K
-- **THEN** the cap does not change
+- **THEN** neither the ceiling nor a closed valve changes
 
 #### Scenario: Onboard temperature unavailable
 - **WHEN** the raw onboard temperature cannot be determined
-- **THEN** the cap stays as it is, and the learning status reports the reason
+- **THEN** the ceiling stays as it is, and the learning status reports the reason
 
 ### Requirement: Opening and closing degrees written together
 Whenever the integration sends an applied opening O, it SHALL write O to the TRV's opening-degree entity and 100 − O to its closing-degree entity, so the valve position doesn't depend on whether the TRV itself thinks it is heating.

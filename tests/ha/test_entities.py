@@ -66,3 +66,22 @@ async def test_diagnostics_download(hass: HomeAssistant):
         assert any(text in (m or "") for m in messages)
         assert any(text in e.data["message"] for e in events)
     assert any(line["kind"] == "cycle" and "trvs" in line for line in data["log"])
+
+
+async def test_names_when_the_trv_comes_later_than_the_room(hass: HomeAssistant):
+    """After a start Zigbee2MQTT may deliver its TRVs after this integration is set up."""
+    from homeassistant.helpers import device_registry as dr
+
+    entry = await setup_room(hass)
+    key = trv_of(entry).key
+    registry = dr.async_get(hass)
+    name = lambda: registry.async_get_device(identifiers={("trv_crack_point", key)}).name  # noqa: E731
+    assert name() == "Living room left crack point"
+    registry.async_update_device(registry.async_get_device(identifiers={("trv_crack_point", key)}).id, name="climate.x crack point")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.states.async_remove(A.climate)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert name() == "Living room left crack point"  # also repairs a wrong name from an earlier start
+    hass.states.async_set(A.climate, "unavailable", {"restored": True})  # no name in this state either
+    assert trv_of(entry).name == "Living room left"

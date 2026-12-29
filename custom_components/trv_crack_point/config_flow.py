@@ -47,8 +47,8 @@ from .const import (
     KIND_GLOBAL,
     PRESETS,
 )
-from .discovery import discover
-from .room import global_entry, trv_key
+from .discovery import discover, entity_name
+from .room import global_entry, global_limit, own_limit, trv_key
 from .schedulers import find_schedulers
 
 CONF_RESET_DEFAULTS = "reset_defaults"
@@ -101,7 +101,7 @@ EXPERT_SELECTORS: dict[str, Any] = {
     "search_start": _num(0, 90, 1, "%"),
     "search_max": _num(5, 99, 1, "%"),
     "limit_margin": _num(0.5, 10, 0.5, "K"),
-    "limit_step_minutes": _num(1, 60, 1, "min"),
+    "limit_settle_minutes": _num(10, 180, 5, "min"),
     "resting_difference_override": _num(-10, 10, 0.1, "K"),
     "heat_source_entity": selector.EntitySelector(selector.EntitySelectorConfig()),
     "cycle_minutes": _num(1, 30, 1, "min"),
@@ -142,11 +142,6 @@ def rooms_of(hass: HomeAssistant, exclude: str | None = None) -> dict[str, str]:
     return owners
 
 
-def _name(hass: HomeAssistant, entity_id: str) -> str:
-    state = hass.states.get(entity_id)
-    return (state.name if state is not None else None) or entity_id
-
-
 def _global_schema(options: dict[str, Any]) -> vol.Schema:
     current = {**PRESET_DEFAULTS, **GLOBAL_DEFAULTS, **options}
     return vol.Schema(
@@ -156,6 +151,7 @@ def _global_schema(options: dict[str, Any]) -> vol.Schema:
         }
         | {vol.Required(key, default=current[key]): TEMP_SELECTOR for key in PRESET_DEFAULTS}
         | {vol.Required(CONF_FROST_C, default=current.get(CONF_FROST_C, DEFAULT_FROST_C)): FROST_SELECTOR}
+        | {vol.Required(CONF_LIMIT, default=current.get(CONF_LIMIT, DEFAULT_LIMIT)): LIMIT_SELECTOR}
         | {
             vol.Required(name): section(
                 vol.Schema({vol.Required(k, default=current[k]): EXPERT_SELECTORS[k] for k in defaults}),
@@ -167,7 +163,7 @@ def _global_schema(options: dict[str, Any]) -> vol.Schema:
 
 
 def _global_options(user_input: dict[str, Any]) -> dict[str, Any]:
-    keys = (CONF_OUTDOOR_SENSOR, CONF_WEATHER, *PRESET_DEFAULTS, CONF_FROST_C)
+    keys = (CONF_OUTDOOR_SENSOR, CONF_WEATHER, *PRESET_DEFAULTS, CONF_FROST_C, CONF_LIMIT)
     options = {k: user_input[k] for k in keys if user_input.get(k)}
     for name in GLOBAL_SECTIONS:
         options.update(user_input.get(name) or {})
@@ -195,11 +191,11 @@ class _TrvSteps:
     def _check_trv(self, trv: str, exclude: str | None) -> tuple[str | None, dict[str, str]]:
         owner = rooms_of(self.hass, exclude).get(trv)
         if owner is not None:
-            return "in_other_room", {"trv": _name(self.hass, trv), "room": owner}
+            return "in_other_room", {"trv": entity_name(self.hass, trv), "room": owner}
         found = discover(self.hass, trv)
         for entity, error in ((found.opening, "opening_disabled"), (found.closing, "closing_disabled")):
             if entity and entity in found.disabled:
-                return error, {"trv": _name(self.hass, trv), "entity": entity}
+                return error, {"trv": entity_name(self.hass, trv), "entity": entity}
         return None, {}
 
     async def _next_trv(self) -> ConfigFlowResult:
@@ -213,7 +209,7 @@ class _TrvSteps:
         trv = self._current[CONF_TRV]
         missing = not self._current.get(CONF_OPENING) or not self._current.get(CONF_CLOSING)
         if user_input is not None:
-            self._current[CONF_LIMIT] = float(user_input[CONF_LIMIT])
+            self._current = own_limit(self.hass, self._current, user_input.get(CONF_LIMIT))
             if user_input.get(CONF_CRACK) is not None:
                 self._current[CONF_CRACK] = int(user_input[CONF_CRACK])
             if missing:
@@ -222,10 +218,8 @@ class _TrvSteps:
             self._done.append(self._current)
             self._pending.pop(0)
             return await self._next_trv()
-        # The room's next TRV starts with the limit just entered.
-        limit = self._done[-1][CONF_LIMIT] if self._done else DEFAULT_LIMIT
         fields: dict[Any, Any] = {
-            vol.Required(CONF_LIMIT, default=limit): LIMIT_SELECTOR,
+            vol.Optional(CONF_LIMIT): LIMIT_SELECTOR,
             vol.Optional(CONF_CRACK): CRACK_SELECTOR,
         }
         if missing:
@@ -234,7 +228,7 @@ class _TrvSteps:
         return self.async_show_form(  # type: ignore[attr-defined]
             step_id="trv",
             data_schema=vol.Schema(fields),
-            description_placeholders={"trv": _name(self.hass, trv)},
+            description_placeholders={"trv": entity_name(self.hass, trv), "limit": f"{global_limit(self.hass):g}"},
         )
 
     async def _trvs_done(self) -> ConfigFlowResult:
@@ -355,9 +349,7 @@ class RoomOptionsFlow(_TrvSteps, OptionsFlow):
         options = self._options
         trvs = [dict(c) for c in options.get(CONF_TRVS, [])]
         if user_input is not None:
-            for cfg in trvs:
-                if cfg[CONF_TRV] in user_input:
-                    cfg[CONF_LIMIT] = float(user_input.pop(cfg[CONF_TRV]))
+            trvs = [own_limit(self.hass, cfg, user_input.pop(cfg[CONF_TRV], None)) for cfg in trvs]
             kept = {k: v for k, v in options.items() if k not in PRESET_DEFAULTS}  # an emptied one follows the global
             new = {**kept, **user_input, CONF_TRVS: trvs}
             new[CONF_SCHEDULERS] = list(user_input.get(CONF_SCHEDULERS) or [])
@@ -381,13 +373,16 @@ class RoomOptionsFlow(_TrvSteps, OptionsFlow):
             vol.Required(CONF_PREHEAT_ON, default=current[CONF_PREHEAT_ON]): selector.BooleanSelector(),
         }
         for cfg in trvs:
-            fields[vol.Required(cfg[CONF_TRV], default=cfg.get(CONF_LIMIT, DEFAULT_LIMIT))] = LIMIT_SELECTOR
+            fields[vol.Optional(cfg[CONF_TRV], description={"suggested_value": cfg.get(CONF_LIMIT)})] = LIMIT_SELECTOR
         glob = global_entry(self.hass)
         shared = {**PRESET_DEFAULTS, **(glob.options if glob else {})}
         return self.async_show_form(
             step_id="basic",
             data_schema=vol.Schema(fields),
-            description_placeholders={key: f"{shared[key]:g}" for key in PRESET_DEFAULTS},
+            description_placeholders={
+                **{key: f"{shared[key]:g}" for key in PRESET_DEFAULTS},
+                "limit": f"{global_limit(self.hass):g}",
+            },
         )
 
     # ---------------------------------------------------------------- expert
@@ -468,7 +463,7 @@ class RoomOptionsFlow(_TrvSteps, OptionsFlow):
             return self.async_create_entry(data=options)
         if not trvs:
             return self.async_abort(reason="no_trvs")
-        choices = [selector.SelectOptionDict(value=c[CONF_TRV], label=_name(self.hass, c[CONF_TRV])) for c in trvs]
+        choices = [selector.SelectOptionDict(value=c[CONF_TRV], label=entity_name(self.hass, c[CONF_TRV])) for c in trvs]
         return self.async_show_form(
             step_id="remove_trv",
             data_schema=vol.Schema(

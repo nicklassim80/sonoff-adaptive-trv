@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from homeassistant.const import ATTR_FRIENDLY_NAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 # Matched against entity_id and unique_id (Z2M: "<ieee>_<property>_zigbee2mqtt").
@@ -40,6 +42,19 @@ def _matches(entry: er.RegistryEntry, keys: tuple[str, ...], exclude: tuple[str,
     if any(x in haystack for x in exclude):
         return False
     return any(k in haystack for k in keys)
+
+
+def entity_name(hass: HomeAssistant, entity_id: str) -> str:
+    """The name shown for an entity. Right after a start it may have no state yet: then its registered name."""
+    state = hass.states.get(entity_id)
+    if state is not None and state.attributes.get(ATTR_FRIENDLY_NAME):
+        return state.attributes[ATTR_FRIENDLY_NAME]
+    entry = er.async_get(hass).async_get(entity_id)
+    if entry is None:
+        return entity_id
+    device = dr.async_get(hass).async_get(entry.device_id) if entry.device_id else None
+    device_name = (device.name_by_user or device.name) if device is not None else None
+    return entry.name or entry.original_name or device_name or entity_id
 
 
 def discover(hass: HomeAssistant, trv_entity_id: str) -> Discovery:

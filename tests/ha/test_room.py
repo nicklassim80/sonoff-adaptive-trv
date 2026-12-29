@@ -283,7 +283,7 @@ async def test_all_trvs_calibrate_at_once(hass: HomeAssistant, freezer):
     # One that is done heats while the others go on.
     trvs[0].set_crack_manual(22)
     await tick(hass, freezer, 1)
-    assert trvs[0].applied == 24 and [t.calibration is not None for t in trvs] == [False, True, True]
+    assert trvs[0].applied == 22 and [t.calibration is not None for t in trvs] == [False, True, True]
 
 
 # ---------------------------------------------------------------- valve exercise

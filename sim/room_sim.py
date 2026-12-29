@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components"
 
 from core.forecast import Forecast  # noqa: E402
 from core.limiter import Limiter  # noqa: E402
-from core.mapping import Band, CalmStepper, apply_cap  # noqa: E402
+from core.mapping import Band, CalmStepper  # noqa: E402
 from core.preheat import CycleTracker, PreheatModel, PreheatPlan, PreheatSettings  # noqa: E402
 from core.regulation import RegulationSettings, Regulator  # noqa: E402
 from core.valverange import KEPT, STARTED, RangeSettings, ValveRange  # noqa: E402
@@ -66,6 +66,7 @@ class Trv:
     stepper: CalmStepper = field(default_factory=CalmStepper)
     limiter: Limiter = field(default_factory=Limiter)
     applied: int | None = None
+    limited: bool = False
     moves: list = field(default_factory=list)  # minute of each move
     range: ValveRange = field(default_factory=ValveRange)
     kept: list = field(default_factory=list)  # (day, range) each time it widened
@@ -214,7 +215,7 @@ def simulate(
                     regulator.last_at = t
             else:
                 demand = regulator.update(t, sensed, target, regulate_with, reg)
-            limited = any(tr.limiter.is_limiting(tr.stepper.opening(Band(tr.radiator.crack, open_span=tr.range.current(2))) or 0) for tr in trvs)
+            limited = any(tr.limited for tr in trvs)
             cycle = tracker.feed(t, sensed, target, outdoor, demand, True, limited, pre)
             if cycle is not None:
                 model.add(cycle, t, pre)
@@ -225,9 +226,11 @@ def simulate(
             band = Band(r.crack, open_span=tr.range.current(2))
             mapped = tr.stepper.update(demand, band, t, hysteresis, min_move_min * 60, bypass=cause_bypass)
             raw = round(r.cover / house.sensor_step) * house.sensor_step
-            cap = tr.limiter.update(t, raw, LIMIT, 2.0, 600.0, mapped, band.closed, band.move_step)
-            applied = apply_cap(mapped, cap)
-            eligible = demand >= 100 and applied == band.full and not tr.limiter.is_limiting(mapped) and raw - sensed >= 2
+            applied = tr.limiter.update(t, raw, LIMIT, 2.0, 2700.0, mapped, band)
+            tr.limited = applied < mapped
+            if tr.limiter.too_hot is not None:
+                tr.range.too_hot(t, (tr.limiter.ceiling or 0) - r.crack, 2, range_settings)
+            eligible = demand >= 100 and applied == band.full and not tr.limited and raw - sensed >= 2 and (tr.range.trial is not None or raw < LIMIT - 2)
             event = tr.range.tick(t, raw, eligible, 2, range_settings)
             if event is not None:
                 if event == STARTED:

@@ -111,6 +111,19 @@ The room demand SHALL go to every TRV in the room. Each TRV MUST map it onto its
 - **WHEN** the room demand is 80 %
 - **THEN** A's opening is capped by its limiter and B follows the demand normally
 
+### Requirement: Eco after a calibration
+When a calibration finds a crack point, the heating room SHALL switch to preset eco if its target is higher, and stay there until the user or a schedule changes it. This MUST happen once per round of calibrations. A crack point set by hand MUST NOT change the preset. While another TRV of the room calibrates, a TRV MUST NOT open further than its crack point.
+
+#### Scenario: One of two TRVs done
+- **GIVEN** a room in comfort where TRV A and B calibrate
+- **WHEN** A finds crack point 20
+- **THEN** the room goes to eco and A opens to 20 at most until B is done
+
+#### Scenario: User changes the preset meanwhile
+- **GIVEN** the room went to eco when A was done, and the user chose comfort again
+- **WHEN** B is done
+- **THEN** the room stays in comfort
+
 ### Requirement: Few valve writes
 A TRV SHALL be written only when its applied opening changes, or when its reported opening differs from the applied opening (at most once per retry interval). Room sensor updates between regulation cycles MUST NOT change the demand.
 

@@ -6,6 +6,8 @@ from pytest_homeassistant_custom_component.common import async_capture_events, a
 
 from custom_components.trv_crack_point.const import DOMAIN
 
+from custom_components.trv_crack_point.core.calibration import RESULT_FOUND, RESULT_NO_FLOW, CalibrationOutcome
+
 from .helpers import (
     A,
     B,
@@ -76,7 +78,7 @@ async def test_unavailable_then_available_sends_once(hass: HomeAssistant):
     assert len(calls) == 2
 
 
-async def test_limit_steps_down(hass: HomeAssistant, freezer):
+async def test_limit_goes_straight_to_a_lower_opening(hass: HomeAssistant, freezer):
     entry = await setup_room(hass, opening=23, closing=77)
     calls = follow_writes(hass)
     c = trv_of(entry)
@@ -86,11 +88,9 @@ async def test_limit_steps_down(hass: HomeAssistant, freezer):
     set_onboard(hass, 35.2)
     await hass.async_block_till_done()
     assert c.applied == 22
-    await tick(hass, freezer, 5)
+    await tick(hass, freezer, 30)
     assert c.applied == 22
-    await tick(hass, freezer, 5)
-    assert c.applied == 21
-    assert openings(calls) == [22, 21]
+    assert openings(calls) == [22]
     assert hass.states.get(A.ours("sensor", "learning_status")).state == "limiting"
 
 
@@ -98,13 +98,14 @@ async def test_restart_restores_crack_point_and_cap(hass: HomeAssistant):
     entry = await setup_room(hass)
     c = trv_of(entry)
     c.set_crack_manual(22)
-    c.limiter.cap = 21
+    c.evaluate(observe=False)
+    c.limiter.ceiling = 22
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     c2 = trv_of(entry)
     assert c2 is not c
     assert c2.learner.crack == 22
-    assert c2.limiter.cap == 21
+    assert c2.limiter.ceiling == 22
 
 
 async def test_recalibrate(hass: HomeAssistant):
@@ -362,6 +363,20 @@ async def test_open_window_detection_is_kept_off(hass: HomeAssistant, freezer):
     assert trv_of(entry, B)._window_off_at is None
 
 
+async def test_changed_offset_is_no_rise(hass: HomeAssistant, freezer):
+    follow_writes(hass)
+    entry = await setup_room(hass, calibrated=False, cracks={A: 18}, onboard=21.0)
+    follow_writes(hass)  # again: the number platform registered its own service meanwhile
+    c = trv_of(entry)
+    await tick(hass, freezer, 22)
+    assert c.applied == 16 and c.calibration.lows == [21.0]
+    await tick(hass, freezer, 60)
+    assert c.applied == 18 and c.calibration.lows == [21.0] * 3  # earlier steps are remembered
+    c.reading = type(c.reading)(raw=21.0, offset=-12.0, external=False)  # was read with another offset
+    c.read_onboard()
+    assert c.calibration.lows == []
+
+
 async def test_calibration_goes_on_after_a_restart(hass: HomeAssistant, freezer):
     """Scenario: Short restart, with the TRV's states back a little later."""
     calls = follow_writes(hass)
@@ -394,4 +409,69 @@ async def test_calibration_goes_on_after_a_restart(hass: HomeAssistant, freezer)
     await tick(hass, freezer, 1)  # 30 minutes after the hold began, before the restart
     assert c.applied == 17
     steps = [e.data for e in events if "no flow at 16 %" in e.data["message"]]
+    assert "(onboard 21.0 → 21.0 °C)" in steps[0]["message"]
     assert len(steps) == 1 and steps[0]["entity_id"] == A.ours("sensor", "learning_status")
+
+
+async def test_stop_stores_when_the_calibration_last_ran(hass: HomeAssistant, freezer, hass_storage):
+    """Scenario: Short restart, long after the calibration's last step."""
+    from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_HOMEASSISTANT_STOP
+    from homeassistant.core import CoreState
+
+    follow_writes(hass)
+    entry = await setup_room(hass, calibrated=False, cracks={A: 18}, onboard=21.0)
+    c = trv_of(entry)
+    await tick(hass, freezer, 22)
+    assert c.applied == 16
+    await tick(hass, freezer, 20)  # nothing to store in this time
+    stored = lambda: next(d["data"]["calibration"] for d in hass_storage.values() if "calibration" in d["data"])  # noqa: E731
+    assert c._now() - stored()["last_tick"] > 15 * 60
+    hass.set_state(CoreState.stopping)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    hass.set_state(CoreState.final_write)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    assert c._now() - stored()["last_tick"] <= 60
+
+
+# ---- After a calibration
+
+
+async def test_first_trv_done_takes_the_room_to_eco(hass: HomeAssistant):
+    """Scenarios: One of two TRVs done; User changes the preset meanwhile; Last TRV done."""
+    entry = await setup_room(hass, (A, B), room=19.0)
+    follow_writes(hass)
+    room, a, b = entry.runtime_data, trv_of(entry, A), trv_of(entry, B)
+    assert room.preset == "comfort"
+    a._start_calibration(auto=True)
+    b._start_calibration(auto=True)
+    a._finish_calibration(CalibrationOutcome(RESULT_FOUND, 20))
+    assert room.preset == "eco" and room.target == 20.0
+    fix_demand(entry, 100)
+    assert a.applied == 20  # its crack point, not the top of its band, while B still calibrates
+    assert b.applied == 0
+
+    assert room._as_dict()["eco_after_calibration"]
+    room.set_preset("comfort")
+    b._finish_calibration(CalibrationOutcome(RESULT_FOUND, 24))
+    assert room.preset == "comfort"  # the user's choice stays
+    fix_demand(entry, 100)
+    assert a.applied == 22 and b.applied == 26
+
+    a._start_calibration(auto=False)  # a new round
+    a._finish_calibration(CalibrationOutcome(RESULT_FOUND, 20))
+    assert room.preset == "eco"
+
+
+async def test_eco_after_calibration_never_heats_more(hass: HomeAssistant):
+    entry = await setup_room(hass, room=17.0)
+    room, c = entry.runtime_data, trv_of(entry)
+    room.set_preset("away")
+    c._start_calibration(auto=True)
+    c._finish_calibration(CalibrationOutcome(RESULT_FOUND, 20))
+    assert room.preset == "away"
+    room.set_preset("comfort")
+    c._start_calibration(auto=True)
+    c._finish_calibration(CalibrationOutcome(RESULT_NO_FLOW))
+    assert room.preset == "comfort"  # nothing found: nothing changes

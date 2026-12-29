@@ -2,6 +2,7 @@
 
 from core.calibration import (
     REASON_NOT_CONFIRMED,
+    REASON_STILL_HOT,
     RESULT_ABORTED,
     REFUSE_ROOM_WARM,
     RESULT_CANCELLED,
@@ -64,6 +65,7 @@ def test_limit_reached_counts_as_flow():
         t += MIN
     cal.step_start = t  # step from 19 to 20 without flow, then reach the limit
     cal.step_start_temp = 22.0
+    cal.lows = [22.0]
     assert cal.tick(t + 30 * MIN, 22.0, LIMIT) is None and cal.opening == 20
     outcome = cal.tick(t + 31 * MIN, 35.5, LIMIT)
     assert outcome.result == RESULT_FOUND and outcome.crack == 20
@@ -103,7 +105,35 @@ def test_warm_radiator_settles_when_it_has_cooled():
 
 
 def test_settling_never_takes_longer_than_the_settle_time():
-    assert _settle_minutes(lambda m: 60 - 0.1 * m) == 120
+    assert _settle_minutes(lambda m: 30 - 0.02 * m) == 120
+
+
+def _cool(temp_at, room, limit=26.0, start=None):
+    cal = Calibration(start, 0.0)
+    for m in range(121):
+        outcome = cal.tick(m * MIN, temp_at(m), limit, room=room)
+        if cal.phase != "settling":
+            return cal, outcome, m
+    raise AssertionError("still settling")
+
+
+def test_hot_radiator_that_is_level_has_not_cooled():
+    """Scenario: Hot radiator just closed (a real one: 27.2 C and level, room 18.5 C, limit 26 C)."""
+    cal, outcome, minutes = _cool(lambda m: 27.2 if m < 40 else 20 + 7.2 * 0.5 ** ((m - 40) / 12), room=18.5)
+    assert outcome is None and cal.phase == "stepping"
+    assert minutes > 60 and cal.step_start_temp < 21.5
+
+
+def test_radiator_that_stays_hot_gives_no_result():
+    """Scenario: Radiator never cools."""
+    cal, outcome, minutes = _cool(lambda m: 27.0, room=18.5)
+    assert minutes == 120
+    assert outcome.result == RESULT_ABORTED and outcome.crack is None and outcome.reason == REASON_STILL_HOT
+
+
+def test_rising_after_closing_has_not_cooled():
+    cal, _, minutes = _cool(lambda m: min(19 + 0.02 * m, 19.8), room=18.5)
+    assert minutes == 60
 
 
 # ---- Search calibration (no crack point known)
@@ -229,7 +259,8 @@ def test_short_restart_keeps_the_clock():
         t += MIN
     cal = _restart(cal)
     assert cal.resume(t + 5 * MIN) and cal.step_start == began and cal.opening == 17
-    assert cal.tick(began + 30 * MIN, 23.2, LIMIT).crack == 17
+    assert cal.tick(began + 29 * MIN, 23.2, LIMIT) is None
+    assert cal.tick(began + 34 * MIN, 23.2, LIMIT).crack == 17
 
 
 def test_short_restart_while_cooling():
@@ -256,3 +287,81 @@ def test_nothing_to_resume():
     cal = Calibration(18, 0.0)
     cal.cancel()
     assert Calibration.from_dict(cal.to_dict()) is None
+
+
+def _step(cal, t, temps):
+    """One reading per minute; returns the outcome and the next minute."""
+    outcome = None
+    for temp in temps:
+        outcome = cal.tick(t, temp, LIMIT)
+        t += MIN
+    return outcome, t
+
+
+def test_slow_heating_over_several_steps_is_flow():
+    """Scenario: Slow heating (a real radiator: 20.0 at 18 %, 20.4 at 19 %, 21.1 at 20 %)."""
+    cal = Calibration(19, 0.0)
+    t = _to_stepping(cal, 18, temp=20.0)
+    outcome, t = _step(cal, t, [20.0] * 30)
+    assert outcome is None and cal.opening == 19
+    outcome, t = _step(cal, t, [20.4] * 30)
+    assert outcome is None and cal.opening == 20
+    outcome, t = _step(cal, t, [20.5] * 14 + [21.1] * 6)
+    assert outcome.result == RESULT_FOUND and outcome.crack == 20
+
+
+def test_slow_drift_is_no_flow():
+    cal = Calibration(None, 0.0)
+    t = _to_stepping(cal, 5, temp=20.0)
+    _step(cal, t, [20.0 + 0.01 * m for m in range(300)])  # 0.3 K per step
+    assert cal.active and cal.opening >= 14
+
+
+def test_one_odd_reading_is_no_flow():
+    cal = Calibration(18, 0.0)
+    t = _to_stepping(cal, 17)
+    outcome, _ = _step(cal, t, [22.0] * 5 + [24.0] + [22.0] * 5)
+    assert outcome is None and cal.opening == 17
+
+
+def test_calibration_stored_by_an_older_version():
+    cal = Calibration(18, 0.0)
+    t = _to_stepping(cal, 17)
+    data = cal.to_dict()
+    del data["lows"]
+    cal = Calibration.from_dict(data)
+    assert cal.resume(t) and cal.lows == [22.0]
+    outcome, _ = _step(cal, t, [23.2] * 6)
+    assert outcome.crack == 17
+
+
+# ---- Two real radiators of one room, replayed: (minutes after opening to the first step, onboard temperature)
+
+SLOW_RADIATOR = [(0, 20.0), (30, 20.1), (60, 20.0), (84, 20.4), (90, 20.5), (104, 21.0), (111, 21.1)]
+FAST_RADIATOR = [
+    (0, 19.7), (20, 19.6), (60, 19.3), (90, 19.0), (111, 18.8), (117, 19.3), (120, 19.8),
+    (122, 20.1), (126, 20.8), (129, 21.3), (131, 21.8), (133, 22.3),
+]  # fmt: skip
+
+
+def _replay(expected, readings, shift=0.0):
+    cal = Calibration(expected, 0.0)
+    t = _to_stepping(cal, expected - 2, temp=readings[0][1])
+    m = 0
+    while cal.active:
+        temp = [value for at, value in readings if at + shift <= m or at == 0][-1]
+        cal.tick(t + m * MIN, temp, 26.0, room=19.4)
+        m += 1
+    return cal.outcome
+
+
+def test_replay_slow_radiator():
+    outcome = _replay(19, SLOW_RADIATOR)
+    assert outcome.result == RESULT_FOUND and outcome.crack == 20
+
+
+def test_replay_fast_radiator_is_not_blamed_on_the_next_opening():
+    """Scenario: Rise at the end of a hold. It rose from 19 %, also with readings a few minutes later."""
+    for shift in (0.0, 1.0, 2.0):
+        outcome = _replay(18, FAST_RADIATOR, shift)
+        assert outcome.result == RESULT_FOUND and outcome.crack == 19

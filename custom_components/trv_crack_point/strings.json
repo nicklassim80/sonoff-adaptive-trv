@@ -5,7 +5,7 @@
         "title": "Sonoff Adaptive TRV",
         "menu_options": {
           "room": "Add a room",
-          "global_settings": "Global settings (outdoor temperature, comfort, eco and away, frost protection, preheating and valve exercise)"
+          "global_settings": "Global settings (outdoor temperature, comfort, eco and away, frost protection, onboard limit, preheating and valve exercise)"
         }
       },
       "room": {
@@ -31,7 +31,8 @@
           "comfort_temperature": "Comfort",
           "eco_temperature": "Eco",
           "away_temperature": "Away",
-          "frost_temperature": "Frost protection temperature"
+          "frost_temperature": "Frost protection temperature",
+          "onboard_limit": "Maximum TRV onboard temperature"
         },
         "data_description": {
           "outdoor_sensor": "A weather service or an outdoor temperature sensor. Valve exercise uses it too.",
@@ -39,7 +40,8 @@
           "comfort_temperature": "Target of preset comfort. A room can have its own in its basic settings.",
           "eco_temperature": "Target of preset eco. A room can have its own in its basic settings.",
           "away_temperature": "Target of preset away. A room can have its own in its basic settings.",
-          "frost_temperature": "A room that is switched off still heats when it gets colder than this."
+          "frost_temperature": "A room that is switched off still heats when it gets colder than this.",
+          "onboard_limit": "When a TRV's own sensor (under the radiator cover) reaches this, its valve is throttled to keep return temperatures low. A TRV can have its own limit in the basic settings of its room."
         },
         "sections": {
           "window": {
@@ -102,13 +104,13 @@
         "title": "{trv}",
         "description": "Settings for {trv}. Leave the crack point empty to have it found automatically: the first time the room is below target while heating, the valve is closed for a while and then opened 1 % at a time from 5 % until water flows, or from lower if it already flows there (a few hours, once; all TRVs of the room at the same time, so the room gets little heat meanwhile). Until then the TRV works from a provisional crack point of 5 %. A crack point you enter is only a suggestion: the TRV uses it at once, then checks it and keeps learning.",
         "data": {
-          "onboard_limit": "Maximum TRV onboard temperature",
+          "onboard_limit": "Maximum TRV onboard temperature (optional)",
           "crack_point": "Crack point (optional)",
           "opening_entity": "Valve opening degree",
           "closing_entity": "Valve closing degree"
         },
         "data_description": {
-          "onboard_limit": "When the TRV's own sensor (under the radiator cover) reaches this, the valve is throttled to keep return temperatures low. Applies to this TRV only.",
+          "onboard_limit": "When the TRV's own sensor (under the radiator cover) reaches this, the valve is throttled to keep return temperatures low. Leave empty to follow the global settings, now {limit} °C.",
           "crack_point": "Your best guess of the valve opening (%) where water first flows. The TRV checks it and adjusts it by itself.",
           "opening_entity": "Not found automatically: pick the TRV's valve opening degree entity.",
           "closing_entity": "Not found automatically: pick the TRV's valve closing degree entity."
@@ -144,7 +146,7 @@
       },
       "basic": {
         "title": "Basic settings",
-        "description": "The fields named after a TRV are its maximum onboard temperature.",
+        "description": "The fields named after a TRV are its own maximum onboard temperature. Leave them empty to follow the global settings, now {limit} °C.",
         "data": {
           "room_sensor": "Room temperature sensor",
           "comfort_temperature": "Comfort in this room",
@@ -216,7 +218,7 @@
               "search_start": "Search start",
               "search_max": "Search maximum",
               "limit_margin": "Limit release margin",
-              "limit_step_minutes": "Limit step interval",
+              "limit_settle_minutes": "Limit settle time",
               "resting_difference_override": "Resting difference override",
               "heat_source_entity": "Heat source entity"
             },
@@ -232,8 +234,8 @@
               "learning_range": "How far learning may move from the calibrated crack point before searching again.",
               "search_start": "First opening of an automatic search. If water already flows there, it starts again lower.",
               "search_max": "Highest opening an automatic search or check tries.",
-              "limit_margin": "The onboard limit is released this far below the limit.",
-              "limit_step_minutes": "Minutes between two limit steps.",
+              "limit_margin": "A valve closed by the onboard limit opens again this far below it. No valve range trial starts closer to the limit than this.",
+              "limit_settle_minutes": "At the limit the valve goes one opening lower. If the onboard temperature is still at the limit after this many minutes, the valve closes until it has cooled.",
               "resting_difference_override": "Normal gap between onboard and room sensor without flow. Empty = measured automatically.",
               "heat_source_entity": "Optional: learning only runs while this is on (boiler, heat pump)."
             }
@@ -284,13 +286,13 @@
         "title": "{trv}",
         "description": "Settings for {trv}. Leave the crack point empty to have it found automatically: the first time the room is below target while heating, the valve is closed for a while and then opened 1 % at a time from 5 % until water flows, or from lower if it already flows there (a few hours, once; all TRVs of the room at the same time, so the room gets little heat meanwhile). Until then the TRV works from a provisional crack point of 5 %. A crack point you enter is only a suggestion: the TRV uses it at once, then checks it and keeps learning.",
         "data": {
-          "onboard_limit": "Maximum TRV onboard temperature",
+          "onboard_limit": "Maximum TRV onboard temperature (optional)",
           "crack_point": "Crack point (optional)",
           "opening_entity": "Valve opening degree",
           "closing_entity": "Valve closing degree"
         },
         "data_description": {
-          "onboard_limit": "When the TRV's own sensor (under the radiator cover) reaches this, the valve is throttled to keep return temperatures low. Applies to this TRV only.",
+          "onboard_limit": "When the TRV's own sensor (under the radiator cover) reaches this, the valve is throttled to keep return temperatures low. Leave empty to follow the global settings, now {limit} °C.",
           "crack_point": "Your best guess of the valve opening (%) where water first flows. The TRV checks it and adjusts it by itself.",
           "opening_entity": "Not found automatically: pick the TRV's valve opening degree entity.",
           "closing_entity": "Not found automatically: pick the TRV's valve closing degree entity."
@@ -312,7 +314,8 @@
           "comfort_temperature": "Comfort",
           "eco_temperature": "Eco",
           "away_temperature": "Away",
-          "frost_temperature": "Frost protection temperature"
+          "frost_temperature": "Frost protection temperature",
+          "onboard_limit": "Maximum TRV onboard temperature"
         },
         "data_description": {
           "outdoor_sensor": "A weather service or an outdoor temperature sensor. Valve exercise uses it too.",
@@ -320,7 +323,8 @@
           "comfort_temperature": "Target of preset comfort. A room can have its own in its basic settings.",
           "eco_temperature": "Target of preset eco. A room can have its own in its basic settings.",
           "away_temperature": "Target of preset away. A room can have its own in its basic settings.",
-          "frost_temperature": "A room that is switched off still heats when it gets colder than this."
+          "frost_temperature": "A room that is switched off still heats when it gets colder than this.",
+          "onboard_limit": "When a TRV's own sensor (under the radiator cover) reaches this, its valve is throttled to keep return temperatures low. A TRV can have its own limit in the basic settings of its room."
         },
         "sections": {
           "window": {

@@ -18,7 +18,7 @@ Adding the integration SHALL offer the global settings or a room, and go straigh
 - **THEN** the form shows an error and no entry is created
 
 ### Requirement: Per-TRV inputs in a room
-For each TRV, the setup SHALL ask only for the maximum onboard temperature (°C, 20–60, default 30) and an optional crack point (0–99). An empty crack point MUST leave the TRV uncalibrated with the search start (default 5) as its provisional crack point, so the automatic search finds it. An entered crack point MUST be a suggestion: it is used at once but not calibrated, an automatic check runs around it, and a search follows when the check finds no flow.
+For each TRV, the setup SHALL ask only for an optional maximum onboard temperature (°C, 20–60) and an optional crack point (0–99). An empty crack point MUST leave the TRV uncalibrated with the search start (default 5) as its provisional crack point, so the automatic search finds it. An entered crack point MUST be a suggestion: it is used at once but not calibrated, an automatic check runs around it, and a search follows when the check finds no flow.
 
 #### Scenario: Crack point left empty
 - **WHEN** a TRV is added without a crack point
@@ -48,13 +48,21 @@ The global settings SHALL hold the comfort, eco and away temperatures (defaults 
 - **WHEN** the user empties the room's own comfort temperature
 - **THEN** the room uses the shared one
 
+### Requirement: Shared onboard limit
+The global settings SHALL hold the maximum onboard temperature (default 30 °C) of every TRV without its own. A TRV's own limit equal to the shared one MUST count as none, so the TRV follows later changes of the shared limit.
+
+#### Scenario: Shared limit changed
+- **GIVEN** TRV A with its own limit 35 °C and TRV B without one
+- **WHEN** the user sets the shared limit to 26 °C
+- **THEN** B's limit is 26 °C and A's stays 35 °C
+
 ### Requirement: Basic settings
 The room's options SHALL offer a basic settings form. It MUST hold:
 - the room sensor, and whether the room uses the global outdoor sensor;
 - the room's own comfort, eco and away temperatures, each optional;
 - the scheduler entities, and the on and off presets for a schedule helper;
 - preheating on or off;
-- each TRV's maximum onboard temperature.
+- each TRV's own maximum onboard temperature, optional.
 
 Every field MUST have a short description.
 
@@ -124,6 +132,21 @@ A room SHALL expose a thermostat (climate) entity, a demand sensor (0–100 %), 
 #### Scenario: Entities after setup
 - **WHEN** a room with two TRVs is set up
 - **THEN** there is one room device with seven entities and two TRV devices with eight entities each
+
+### Requirement: Status page
+The integration SHALL add a view-only status page to the sidebar for every user while at least one room exists. By room it MUST show for each TRV: the valve opening, the crack point and band, the onboard temperature when the valve last moved and now, a 4-hour temperature curve, the battery and the status. It SHALL also list the latest log lines. It MUST be usable on a phone, follow the Home Assistant theme, and cost nothing while closed.
+
+#### Scenario: Calibration running
+- **GIVEN** a TRV at 19 % that started this step at 18.8 °C and now reads 19.8 °C
+- **THEN** the page shows "18.8 → 19.8 °C", that 19 % is being tested, and when the next step starts
+
+#### Scenario: TRV needs attention
+- **WHEN** a TRV does not respond, has a low battery, uses an external sensor or no flow was found
+- **THEN** the page marks it with an icon and a text, and counts it at the top
+
+#### Scenario: Last room deleted
+- **WHEN** the user deletes the last room
+- **THEN** the page disappears from the sidebar
 
 ### Requirement: Setup completion note
 After a room entry is created, the integration SHALL tell the user:
