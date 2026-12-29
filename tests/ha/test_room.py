@@ -159,6 +159,59 @@ async def test_room_sensor_unavailable(hass: HomeAssistant, freezer):
     assert ir.async_get(hass).async_get_issue(DOMAIN, f"room_sensor_{entry.entry_id}") is None
 
 
+async def test_room_sensor_later_than_the_restart(hass: HomeAssistant, freezer):
+    """Scenario: Sensor comes back a little after a restart."""
+    entry = await setup_room(hass)
+    calls = follow_writes(hass)
+    fix_demand(entry, 60)
+    await hass.async_block_till_done()
+    calls.clear()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    set_room(hass, "unavailable")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    room = entry.runtime_data
+    issue = lambda: ir.async_get(hass).async_get_issue(DOMAIN, f"room_sensor_{entry.entry_id}")  # noqa: E731
+    await tick(hass, freezer, 25)
+    assert room.demand == 60 and not room.fallback and issue() is None
+    assert calls == []
+    await tick(hass, freezer, 7)
+    assert room.demand == 30.0 and room.fallback and issue() is not None
+    set_room(hass, 20.8)
+    await hass.async_block_till_done()  # at once, not in the next cycle
+    assert not room.fallback and issue() is None
+
+
+async def test_room_sensor_silent(hass: HomeAssistant, freezer):
+    """Scenario: Sensor silent. A steady temperature alone is no reason, as long as the device reports."""
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from .helpers import ROOM_SENSOR
+
+    other = MockConfigEntry(domain="mqtt")
+    other.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(config_entry_id=other.entry_id, identifiers={("mqtt", "room")})
+    reg = er.async_get(hass)
+    for entity_id in (ROOM_SENSOR, "sensor.room_humidity"):
+        name = entity_id.split(".")[1]
+        reg.async_get_or_create("sensor", "mqtt", name, suggested_object_id=name, config_entry=other, device_id=device.id)
+    entry = await setup_room(hass)
+    room = entry.runtime_data
+    follow_writes(hass)
+    fix_demand(entry, 60)
+    await tick(hass, freezer, 5 * 60)
+    hass.states.async_set("sensor.room_humidity", "45")  # still alive
+    await tick(hass, freezer, 5 * 60)
+    assert not room.fallback
+    await tick(hass, freezer, 95)
+    assert room.fallback and room.demand == 30.0
+    set_room(hass, 20.8)
+    await hass.async_block_till_done()
+    assert not room.fallback
+
+
 async def test_outdoor_sensor_unavailable(hass: HomeAssistant, freezer):
     """Scenarios: Outdoor sensor offline; Colder outside."""
     early_morning(hass, freezer)
@@ -209,57 +262,6 @@ async def test_room_thermostat_off_pauses_learning(hass: HomeAssistant):
     entry.runtime_data.set_hvac_mode("off")
     await hass.async_block_till_done()
     assert trv_of(entry).gate_reason == "thermostat not heating"
-
-
-# ---------------------------------------------------------------- setpoint mirror and knob
-
-
-async def test_preset_change_shown_on_trvs(hass: HomeAssistant):
-    """Scenario: Preset change shown on the TRVs."""
-    entry = await setup_room(hass, (A, B))
-    climate_calls = follow_climate(hass)
-    calls = follow_writes(hass)
-    entry.runtime_data.set_preset("eco")
-    await hass.async_block_till_done()
-    entry.runtime_data.set_preset("comfort")
-    await hass.async_block_till_done()
-    for trv in (A, B):
-        assert hass.states.get(trv.climate).attributes["temperature"] == 21.0
-    assert {c.data["entity_id"] for c in climate_calls} == {A.climate, B.climate}
-    assert all(c.data["entity_id"] not in (A.opening, B.opening) or c.data["value"] for c in calls)
-
-
-async def test_knob_turned(hass: HomeAssistant, freezer):
-    """Scenarios: Knob turned to 22 °C; Knob turned in steps; Next scheduled change."""
-    entry = await setup_room(hass, (A, B))
-    room = entry.runtime_data
-    follow_climate(hass)
-    events = async_capture_events(hass, "logbook_entry")
-    changes = []
-    room.add_listener(lambda: changes.append(room.target))
-    for value in (21.5, 22.0, 22.5, 23.0):  # four steps within 5 s
-        set_onboard(hass, 22.0, trv=A, setpoint=value)
-        await tick(hass, freezer, 1 / 60)
-    assert room.target == 21.0
-    await tick(hass, freezer, 11 / 60)
-    assert room.target == 23.0 and room.preset == "none"
-    assert hass.states.get(B.climate).attributes["temperature"] == 23.0
-    assert any("set on Living room left" in e.data["message"] for e in events)
-    assert len([t for t in dict.fromkeys(changes) if t == 23.0]) == 1
-
-    room.set_preset("eco")  # the next scheduled change
-    await hass.async_block_till_done()
-    assert room.target == 20.0
-    for trv in (A, B):
-        assert hass.states.get(trv.climate).attributes["temperature"] == 20.0
-
-
-async def test_own_setpoint_write_is_not_a_knob(hass: HomeAssistant, freezer):
-    entry = await setup_room(hass)
-    follow_climate(hass)
-    entry.runtime_data.set_preset("eco")
-    await tick(hass, freezer, 1)
-    assert entry.runtime_data.preset == "eco"
 
 
 # ---------------------------------------------------------------- search token

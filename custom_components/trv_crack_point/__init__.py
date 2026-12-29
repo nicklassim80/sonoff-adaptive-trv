@@ -21,12 +21,14 @@ from .const import (
     CONFIG_MINOR_VERSION,
     CONFIG_VERSION,
     DOMAIN,
+    GLOBAL_PLATFORMS,
     ISSUE_VTHERM_REMOVED,
     KIND_GLOBAL,
     PLATFORMS,
     PRESET_DEFAULTS,
     STORAGE_VERSION,
 )
+from .home import home_of
 from .panel import add_panel, register_command, remove_panel
 from .room import RoomController, own_limit, room_options, trv_key
 
@@ -40,6 +42,7 @@ LIVE_KEYS = {CONF_COMFORT, CONF_ECO, CONF_AWAY, CONF_USE_OUTDOOR}
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     register_command(hass)
+    await home_of(hass).async_load()
     return True
 
 
@@ -51,6 +54,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RoomConfigEntry) -> bool
     if entry.data.get(CONF_KIND) == KIND_GLOBAL:
         entry.runtime_data = None
         entry.async_on_unload(entry.add_update_listener(_async_global_updated))
+        await hass.config_entries.async_forward_entry_setups(entry, GLOBAL_PLATFORMS)
         return True
     room = RoomController(hass, entry)
     await room.async_start()
@@ -74,6 +78,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: RoomConfigEntry) -> bo
 
 async def async_unload_entry(hass: HomeAssistant, entry: RoomConfigEntry) -> bool:
     room = entry.runtime_data
+    if entry.data.get(CONF_KIND) == KIND_GLOBAL:
+        return await hass.config_entries.async_unload_platforms(entry, GLOBAL_PLATFORMS)
     if room is None:
         return True
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

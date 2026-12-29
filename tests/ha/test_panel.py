@@ -8,7 +8,7 @@ from homeassistant.setup import async_setup_component
 from custom_components.trv_crack_point.const import DOMAIN
 from custom_components.trv_crack_point.panel import URL_PATH, status
 
-from .helpers import A, B, OPENING, add_global, follow_writes, set_onboard, setup_room, tick, trv_of
+from .helpers import A, B, CLIMATE, OPENING, ROOM_SENSOR, add_global, early_morning, follow_writes, set_onboard, setup_room, tick, trv_of
 
 
 def _battery(hass, trv, value):
@@ -106,3 +106,27 @@ async def test_page_in_the_sidebar_and_its_script(hass: HomeAssistant, web, hass
 async def test_no_page_without_the_web_interface(hass: HomeAssistant):
     await setup_room(hass)
     assert "frontend_panels" not in hass.data
+
+
+async def test_links_values_and_reasons(hass: HomeAssistant, freezer):
+    """Scenario: Changing a value. Every value has its entity, every room and TRV its device."""
+    early_morning(hass, freezer)
+    entry = await setup_room(hass, outdoor=4.0)
+    follow_writes(hass)
+    await tick(hass, freezer, 6)
+    hass.config_entries.async_update_entry(entry, title="Library heat")
+    data = status(hass)
+    room, trv = data["rooms"][0], data["rooms"][0]["trvs"][0]
+    reg = er.async_get(hass)
+    assert room["name"] == "Library heat"  # as renamed, not as first created
+    assert room["device"] == reg.async_get(CLIMATE).device_id and room["sensor"] == ROOM_SENSOR
+    assert trv["limit_entity"] == A.ours("number", "onboard_temperature_limit")
+    assert hass.states.get(trv["crack_entity"]) and hass.states.get(trv["range_entity"])
+    assert trv["trv_device"] == reg.async_get(A.climate).device_id != trv["device"] is not None
+    assert data["home"]["outdoor"] == {"now": 4.0, "hours": None, "later": None}
+    parts = room["parts"]
+    assert sum(parts[k] for k in ("p", "i", "outdoor", "sun")) == pytest.approx(room["demand"], abs=1)
+    assert room["preheat_model"] == {"slope": 1.0, "learned": False, "dead": 15, "cycles": 0}
+    assert trv["moves"]["today"] >= 0 and trv["last_stroke"] is None
+    entry.runtime_data.start_boost()
+    assert status(hass)["rooms"][0]["parts"] is None  # the regulator does not decide now

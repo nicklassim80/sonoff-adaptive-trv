@@ -6,8 +6,8 @@ cold) always goes too far. The limiter therefore makes few, direct moves and rem
 - The limit is a maximum, so the limiter acts on where the temperature is heading: the last report
   plus its rise over the next `AHEAD_S`. If that reaches the limit, the opening in use is too hot. The
   valve goes at once to the next lower one, which becomes the ceiling: demand can't open further.
-- Brake: while it heads for the limit faster than `FAST_K_S`, a lower opening comes too late and the
-  valve closes. Heat still on its way after a move down does not count against the new opening.
+- Brake: only while it heads for `OVER_K` or more above the limit does a lower opening come too late,
+  and the valve closes. Heat still on its way after a move down does not count against the new opening.
 - Backstop: the valve also closes at `BRAKE_K` above the limit, or still at the limit one settle time
   after the move. In the second case that opening was too hot as well, and the ceiling drops again.
 - At or below limit - margin, and no longer rising, the brake is released straight to the ceiling.
@@ -19,6 +19,8 @@ cold) always goes too far. The limiter therefore makes few, direct moves and rem
 - An opening that leaves the TRV below limit - margin for `RETRY_S` gives too little heat: one opening
   more is allowed again. Where one opening is too cold and the next too hot, the valve thus changes
   slowly between the two; otherwise it rests.
+- While the limit is off (boost) only the trend is followed. Heat from then can close the valve afterwards,
+  but does not count against an opening before that one has had its settle time.
 - A new crack point or limit clears what was learned. An unknown temperature changes nothing.
 """
 
@@ -33,7 +35,7 @@ from .mapping import Band, apply_cap
 BRAKE_K = 0.5  # the TRV reports in steps of 0.5 K
 SHUT_K = 1.0
 AHEAD_S = 25 * 60.0  # the TRV keeps warming about this long after the valve closes
-FAST_K_S = 0.02 / 60  # rising faster than this, a lower opening is not enough: close
+OVER_K = 1.5  # heading this far above the limit, a lower opening is not enough: close
 REPORT_K = 0.5  # the TRV reports its temperature when it has changed this much
 REPORT_S = 3600.0  # and at least this often, so no change for this long means level
 RATE_S = 600.0  # rise measured over at least this long
@@ -106,10 +108,19 @@ class Limiter:
             self.opening, self.since = opening, now
         return opening
 
+    def suspend(self, now: float, raw: float | None) -> None:
+        """The limit is off now: forget the opening in use and the brake, keep the ceiling."""
+        if raw is not None:
+            self.trend.add(now, raw)
+        self.too_hot = self.opening = self.since = self.cold_since = None
+        self.braking = self.shut = self.lowered = False
+        self.shuts = 0
+        self.hot = True  # so the first readings afterwards are not a new event
+
     def _learn(self, now: float, raw: float, limit: float, margin: float, settle_s: float, mapped: int, band: Band) -> None:
         self.trend.add(now, raw)
         expected = self.trend.ahead(now, AHEAD_S)
-        fast = self.trend.rate(now) >= FAST_K_S
+        far = expected >= limit + OVER_K
         if raw >= limit or expected >= limit:
             current = mapped if self.opening is None else self.opening
             settled = self.since is not None and now - self.since >= settle_s
@@ -127,8 +138,8 @@ class Limiter:
                         self._lower(self.ceiling, self.ceiling - 1)
             elif not self.hot and not (self.lowered and not settled):
                 self._too_hot(current, band)
-                self.braking = self.braking or fast
-            elif fast or raw >= limit + BRAKE_K:
+                self.braking = self.braking or far
+            elif far or raw >= limit + BRAKE_K:
                 self.braking = True
             elif raw >= limit and settled:
                 self._too_hot(current, band)

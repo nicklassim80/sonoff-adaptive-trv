@@ -15,7 +15,7 @@ about ±1 % over time. For each room, this integration:
   - 34–66 % → crack + 1
   - 67–100 % → crack + 2
 - **widens that band for valves that need more**, one TRV at a time (see Valve range).
-- **looks 2 hours ahead** when you give it a weather entity with an hourly forecast.
+- **looks 3 hours ahead** when you give it a weather entity with an hourly forecast.
 - **finds each crack point by itself.** The first time the room is below target while heating, a
   TRV closes until the radiator has cooled (20 min if it is cold, at most 2 h), then opens to 5 % and 1 % more every 30 min until its
   own sensor has risen 1 K, counted from the lowest temperature of the last three steps. If water already flows at 5 %, it closes again and starts at 1 %. All TRVs of a room do
@@ -23,10 +23,11 @@ about ±1 % over time. For each room, this integration:
   and goes on after a restart of Home Assistant. Until then
   it works from 5 %.
 - **learns the crack point slowly** from the TRV's own sensor under the radiator cover: ±1 % at a
-  time, after 3 observations in a row, at most once per 24 h.
+  time, after 3 observations in a row, at most once per 24 h. A TRV that stays cold for an hour with its valve above
+  the crack point counts too, as long as another TRV in the home is hot (or the heat source is on).
 - **limits each TRV's onboard temperature** (default 30 °C) to keep return temperatures low. The limit is a maximum:
   when the temperature is heading for it within 25 min, the valve goes straight to the next lower opening and remembers it,
-  instead of stepping up and down. It closes if the temperature rises fast,
+  instead of stepping up and down. It closes if the temperature is heading 1.5 °C or more over the limit,
   climbs 0.5 °C over the limit or stays there for 45 min (to 0 % if that is not enough), and tries one opening more if the TRV stays 2 °C below the limit for 2 h.
 - **moves the valves as little as possible**, to save battery.
 - **preheats** so scheduled temperatures are reached on time, learning how fast the room heats.
@@ -55,7 +56,7 @@ room: a radiator that cools during calibration looks like an open window to the 
 Settings → Devices & services → Add integration → **Sonoff Adaptive TRV**.
 
 First choose **Global settings** and pick the **outdoor temperature now** and the
-**outdoor temperature in 2 hours**. Both take a weather entity or a temperature sensor; for the
+**outdoor temperature in 3 hours**. Both take a weather entity or a temperature sensor; for the
 second, a weather entity with an hourly forecast is best, and a sensor needs the first filled in. Rooms use both; each
 is optional. Then set the comfort, eco and away temperatures (defaults 21, 20 and 18 °C), the frost protection temperature (default 7 °C), the maximum onboard temperature of the TRVs (default 30 °C), and
 the fine-tuning of preheating and valve exercise. All rooms share them, and valve exercise always uses the
@@ -104,18 +105,55 @@ On the integration's page, open the room's gear (the room's device page links th
   **Frost protection** still heats in off mode when the room falls below the global frost
   protection temperature (default 7 °C), at the fallback
   demand, until it is 1 K above.
+- **Boost:** preset boost heats the room at 100 % demand for at most 30 minutes, or until it is 2 K above its target
+  (or above its temperature at the start, if that was higher). Then the preset or target from before returns. Both values
+  are in the global settings. Each TRV opens at once to 1 % above the top of its own valve range, and **its onboard limit is off** meanwhile,
+  so the return water can get hotter than usual. When the boost ends the limit applies again, and heat from the boost does not count
+  as a lesson for it. Preset none stops a boost;
+  any other preset or target, also from a schedule, ends it and applies instead. An open window pauses the
+  heat while the time runs on. Boost can't start while the room is off or a TRV is calibrating.
 - **Open window** (off by default; global settings, the same for all rooms): when a room gets 1 K colder within
   10 minutes, its TRVs close for 30 minutes, or until the room is 0.5 K warmer than its coldest in the pause. A running crack point calibration stops and an automatic
   one starts again afterwards. Frost protection still works. Switching the thermostat off and on
   ends the pause. The room's **Open window** sensor shows it.
-- **The TRVs show the room target.** Each TRV is kept in heat mode with its setpoint equal to the
-  room target. The valve position comes only from the opening and closing degrees, so the setpoint
-  doesn't move the valve.
-- **Turning a TRV's knob sets the room target.** Once the setpoint has been still for 10 seconds,
-  it becomes the room's target (preset none), shows on the other TRVs, and stops a running
-  preheat. The next scheduled change takes over again.
-- **Room sensor gone:** the last demand is kept for 30 minutes, then the room heats at the
+- **Auto on the TRV is normal operation.** The room thermostat controls the valve. The TRV shows 7 °C and its knob does
+  nothing: its own weekly plan is overwritten with 7 °C, so that it never opens by itself above that.
+- **Manual on the TRV** is the way to get heat without Home Assistant, one TRV at a time. Wake the display and press the
+  button once: the TRV then follows its own temperature sensor, and its knob sets the temperature, until you press it back to
+  auto. It opens to the top of its valve range. The sensor sits by the radiator, so set it some degrees above the
+  room temperature you want. The room thermostat, presets, schedules and boost don't reach a TRV in manual, and its onboard limit
+  is off. An open window still closes it. When Home Assistant is down, turning it down returns the valve to its last opening.
+- **OF on the TRV** (turned all the way down in manual) switches the whole room off, with frost protection. Turning it up again,
+  or switching the room thermostat on, ends it. Switching the room thermostat off also ends manual.
+- **Child lock:** one switch per room locks the knob and button of its TRVs. Anyone can unlock a TRV by holding its button for 3 seconds;
+  Home Assistant then locks it again within a few minutes.
+- **Room sensor gone** (unavailable, or silent for 6 hours): the last demand is kept for 30 minutes, then the room heats at the
   fallback demand (30 %) and raises a repair issue until the sensor is back. Learning pauses.
+
+## Away for the whole home
+
+Switch away on from the TRV page, or with the switch **Away** and the entity **Return time** on the device of the global settings.
+
+- Every room uses its own away temperature. Schedules and presets wait until away ends.
+- **Return time** (optional): rooms with preheating on are warm at that time and away ends then. They start at most 6 hours
+  ahead (global setting *Maximum anticipation*). Without a return time, away lasts until you end it.
+- Changing the preset, target or mode of any room thermostat, also from the Home app, a script or an automation, ends away in
+  every room. A TRV's own knob does not. A change by HACS Scheduler at its planned time is kept for later.
+- Afterwards a room follows its schedule. Without one it returns to the preset or target it had before.
+  HACS Scheduler doesn't tell what applies now, so there the room returns to its last change.
+- Boost is refused during away.
+
+**Away in one room:** preset away on its thermostat. No schedule changes that either, and the room doesn't preheat for one, until you
+choose another preset or target there. The schedule goes on from its next time. Only away set by a schedule itself is ended by it.
+
+## Schedule on the TRV page
+
+Every room can have its own week: times at which it switches to comfort or eco, per weekday. Only administrators can edit it.
+Copy a day to other days, or tick other rooms to give them the same week. A day without times goes on from the day before.
+
+A change by hand lasts until the next time in the schedule. The room preheats for it as described below. **Follow the schedule** on the page, or the
+room's **Schedule** switch, turns it off without deleting it. If the room also follows a schedule from Home Assistant
+(below), that one applies and the week on the page is ignored.
 
 ## Schedulers and preheating
 
@@ -144,11 +182,25 @@ cycles. The **Preheating** switch turns it off.
 ## Weather forecast
 
 With a weather entity chosen, rooms that use the outdoor sensor regulate and preheat with the
-outdoor temperature now plus the average change the forecast expects over the next 2 hours. Only
+outdoor temperature now plus the average change the forecast expects over the next 3 hours. Only
 the change is used, so a forecast that is a few degrees off for your address does no harm. It is
 fetched every 30 minutes; if it is missing or more than 3 hours old, only the current temperature
 counts. The demand sensor shows it as `outdoor_expected`. Change the hours in the expert settings
-(regulation); 0 turns the forecast off. In simulation it made little difference.
+(regulation); 0 turns the forecast off. In simulation it made little difference, and 3 hours was no better than 2.
+
+## Less heat before the sun
+
+Off by default; switch it on in the global settings (**Sun**). It applies to all rooms and needs a weather entity with
+an hourly forecast, in either of the two outdoor temperature fields.
+
+- Up to 3 hours before a sunny hour the demand is lowered by up to 30 points: full sun from a clear sky takes off 30, half
+  clouded 15. A sun lower than 10° counts for less.
+- Once the sun has shone for an hour, only the room sensor counts, so a room without sun is not kept cold all day.
+- A room 1 K below its target heats normally again until it is halfway back.
+- Preheating, boost, frost protection and the fallback demand are not lowered.
+
+The demand sensor shows the points taken off as `sun`; the status page and the log say when it happens. The hours, the
+points and the 1 K are in the same settings.
 
 ## Valve range
 
@@ -189,10 +241,16 @@ stroke runs at the next 09:00 when it is cold enough.
 
 ## Status page
 
-**TRV status** in the sidebar shows every TRV by room: valve opening, crack point, onboard temperature before and now,
-a 4-hour temperature curve, battery, and what the TRV is doing. While a crack point is being found it shows the
-current opening and when the next step starts. The latest log lines are at the bottom. The page only shows things;
-it changes nothing. It is in English or Danish, after the language of your Home Assistant profile; log lines are in English.
+**TRV status** in the sidebar shows every room and its TRVs, with curves over the last 4, 12 or 24 hours:
+
+- **Room:** temperature from the room sensor, what the demand is made of, the next preheat and what it has learned, and the schedule.
+- **TRV:** onboard temperature with its limit, and the valve opening as steps with their number. The valve has its own scale,
+  so 1 % is easy to see. Below: how often the valve moved and its last full exercise.
+- **Links:** the limit, crack point, valve range and target open Home Assistant's own dialog, where you change them.
+  Administrators also get links to the devices and settings.
+
+While a crack point is being found the page shows the current opening and when the next step starts. The latest log lines are at the bottom.
+Only away and the schedules are changed on the page itself. It is in English or Danish, after the language of your Home Assistant profile; log lines are in English.
 
 ## Entities
 

@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import CALLBACK_TYPE, Event, State, callback
+from homeassistant.core import Event, State, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    BOOST_EXTRA,
     CONF_CALIBRATION,
     CONF_CLOSED_OFFSET,
     CONF_CLOSING,
@@ -55,7 +57,8 @@ from .const import (
     ISSUE_EXTERNAL,
     ISSUE_NO_FLOW,
     ISSUE_VALVE,
-    KNOB_DEBOUNCE_S,
+    TRV_PLAN_C,
+    TRV_PLAN_RETRY_S,
     STATUS_BOUND,
     STATUS_CALIBRATING,
     STATUS_GATED,
@@ -82,6 +85,7 @@ from .core.mapping import (
     CAUSE_EXERCISE,
     CAUSE_LIMIT,
     CAUSE_REGULATION,
+    CAUSE_SETTING,
     Band,
     CalmStepper,
     MoveCounter,
@@ -102,6 +106,7 @@ _LOGGER = logging.getLogger(__name__)
 AUTO_RETRY_NO_FLOW_S = 24 * 3600
 AUTO_RETRY_ABORTED_S = 3600
 RESUME_WAIT_S = 10 * 60  # after a restart, for Zigbee2MQTT to report the TRV again
+HEAT_SEEN_K = 4.0  # another TRV this far above its room: the heating runs
 RANGE_WARM_K = 2.0  # onboard at least this far above the room: the radiator really gets hot water
 
 
@@ -119,6 +124,16 @@ def _float(state: State | None, attribute: str | None = None) -> float | None:
 
 def available(state: State | None) -> bool:
     return state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+
+
+HAND_MANUAL = "manual"
+HAND_OFF = "off"
+
+
+def _low_plan(plan: str) -> str:
+    """A day of the TRV's weekly plan ("00:00/16 07:00/19 …") with the same times and TRV_PLAN_C everywhere."""
+    times = re.findall(r"\d\d:\d\d(?=/)", plan) or ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"]
+    return " ".join(f"{time}/{TRV_PLAN_C}" for time in times)
 
 
 def parse_time(value: str) -> tuple[int, int]:
@@ -174,12 +189,17 @@ class TrvController:
         self._was_limiting = False
         self._was_external = False
         self._last_sent: int | None = None
-        self._sent_setpoint: float | None = None
-        self._setpoint_sent_at: float | None = None
+        self.hand: str | None = None  # manual or off, chosen on the TRV itself
+        self._to_auto = True  # until the TRV has been in auto once
         self._mode_sent_at: float | None = None
         self.window_switch: str | None = None
         self._window_off_at: float | None = None
-        self._knob_cancel: CALLBACK_TYPE | None = None
+        self.lock_switch: str | None = None
+        self._lock_sent_at: float | None = None
+        self._unlock = False
+        self.plan_entities: list[str] = []
+        self.plan_low = False
+        self._plan_sent_at: float | None = None
 
         self._unsubs: list[Callable[[], None]] = []
         self._listeners: list[Callable[[], None]] = []
@@ -264,21 +284,22 @@ class TrvController:
                 self.calibration_note = "waiting for the TRV after a restart"
                 self._resume_until = self._now() + RESUME_WAIT_S
             self.moved_to, self.moved_at, self.moved_temp = stored.get("moved") or (None, None, None)
-            sp = stored.get("sent_setpoint")
-            self._sent_setpoint = float(sp) if sp is not None else None
+            self.hand = stored.get("hand")
+            self._to_auto = bool(stored.get("to_auto", True))
+            self.plan_low = bool(stored.get("plan_low", False))
         tracked = [e for e in (self.trv, self.opening_entity, self.closing_entity, self.calibration_entity, self.sensor_select_entity) if e]
         self._unsubs.append(async_track_state_change_event(self.hass, tracked, self._on_state_event))
         self._unsubs.append(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_ha_stop))
         found = discover(self.hass, self.trv)
         self.window_switch = found.open_window if found.open_window not in found.disabled else None
+        self.lock_switch = found.child_lock
+        self.plan_entities = found.weekly_plan
         self.read_onboard()
 
     async def async_stop(self) -> None:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
-        if self._knob_cancel:
-            self._knob_cancel()
         for task in list(self._tasks):
             task.cancel()
         kept = [c.get(CONF_TRV) for c in self.room.entry.options.get(CONF_TRVS, [])]
@@ -360,6 +381,10 @@ class TrvController:
         reason = refuse_reason(self.room.room_temperature, self.room.target)
         if self.room.window.open:
             reason = "open window"
+        if self.room.boosting:
+            reason = "boost running"
+        if self.hand is not None:
+            reason = "the TRV is not in auto"
         if reason is not None:
             self.calibration_note = f"not started: {reason}"
             self.notify()
@@ -369,7 +394,7 @@ class TrvController:
 
     @callback
     def press_recalibrate(self) -> None:
-        if self.recalibrating or self.exercising:
+        if self.recalibrating or self.exercising or self.hand is not None:
             return
         self._spawn(self._recalibrate())
 
@@ -381,8 +406,8 @@ class TrvController:
         self.read_onboard()
         if event.data.get("entity_id") == self.trv:
             old, new = event.data.get("old_state"), event.data.get("new_state")
-            self._check_trv_setpoint(new)
-            if self.reading == before and available(old) == available(new):
+            self.follow_mode()
+            if self.hand is None and self.reading == before and available(old) == available(new):
                 return  # setpoint, battery and the like: nothing for the valve
         self.evaluate(observe=False)
 
@@ -432,6 +457,21 @@ class TrvController:
         assert st is not None
         return st.state.lower() in HEAT_SOURCE_ON_STATES
 
+    def _heating_seen(self) -> bool:
+        """Hot water runs in the house: the heat source says so, else another TRV is clearly hot."""
+        return self._heat_source_on() is True or any(
+            trv is not self
+            and trv.reading.usable
+            and room.room_temperature is not None
+            and trv.reading.raw - room.room_temperature >= HEAT_SEEN_K
+            for room in self.room.home.rooms
+            for trv in room.trvs.values()
+        )
+
+    @property
+    def cap(self) -> int | None:
+        return None if self.room.boost_heating else self.limiter.cap(self.band)
+
     @property
     def limited(self) -> bool:
         return self.mapped is not None and self.applied is not None and self.applied < self.mapped
@@ -476,6 +516,7 @@ class TrvController:
             or (self.auto_retry_at is not None and now < self.auto_retry_at)
             or not self.room.heating
             or self.room.window.open
+            or self.room.boosting  # it would close the valve
             or not self.reading.usable
             or self._heat_source_on() is False
             or refuse_reason(room, target) is not None
@@ -515,6 +556,11 @@ class TrvController:
 
         if observe:
             self._keep_window_detection_off(now)
+            self._keep_plan_low(now)
+            self.keep_child_lock(now)
+        if self.hand is not None:
+            self._run_by_hand(now)
+            return
         self._maybe_auto_calibrate(now)  # at once, so a new TRV closes without opening first
 
         if self.calibration is not None and self.calibration.active:
@@ -578,9 +624,13 @@ class TrvController:
         if self.room.others_calibrating(self):  # as little heat as possible while they measure
             self.mapped = min(self.mapped, band.crack_clamped)
         margin = float(self.opt(CONF_LIMIT_MARGIN))
-        applied = self.limiter.update(
-            now, raw, self.limit, margin, float(self.opt(CONF_LIMIT_SETTLE_MIN)) * 60, self.mapped, band
-        )
+        if self.room.boost_heating:
+            self.mapped = applied = min(100, band.full + BOOST_EXTRA)
+            self.limiter.suspend(now, raw)
+        else:
+            applied = self.limiter.update(
+                now, raw, self.limit, margin, float(self.opt(CONF_LIMIT_SETTLE_MIN)) * 60, self.mapped, band
+            )
         if self.limiter.too_hot is not None:
             self._too_hot(self.limiter.too_hot, now, band, raw)
         limiting = applied < self.mapped
@@ -617,7 +667,7 @@ class TrvController:
         )
         self.gate_reason = reason
         if observe:
-            sample = Sample(now, self.applied, band.closed, raw, self.reading.offset, room, target, ok, reason)
+            sample = Sample(now, self.applied, band.closed, raw, self.reading.offset, room, target, ok, reason, self._heating_seen())
             for event in self.learner.observe(sample):
                 if event.kind == EVENT_CHANGED:
                     self._crack_changed(event.data)
@@ -734,7 +784,7 @@ class TrvController:
     def exercise_tick(self, local, outdoor: float | None) -> str | None:
         """Called every minute by the room; returns the kind of exercise started, if any."""
         now = self._now()
-        busy = self.busy or self.room.window.open or not self.trv_available or not self.room.exercise_slot_free(self)
+        busy = self.busy or self.hand is not None or self.room.window.open or not self.trv_available or not self.room.exercise_slot_free(self)
         kind = self.exercise.due(local, now, outdoor, self._exercise_settings(), busy)
         if kind is None:
             self.exercise_note = self._exercise_note()
@@ -765,7 +815,7 @@ class TrvController:
                 self.room.preheat_invalidate()
             else:
                 top = self.band.full
-                cap = self.limiter.cap(self.band)
+                cap = self.cap
                 if cap is not None:
                     top = min(top, cap)
                 await self._send_pair(top, CAUSE_EXERCISE)
@@ -781,65 +831,128 @@ class TrvController:
             self._save()
             self.evaluate(observe=False)
 
-    # ------------------------------------------------------------------ TRV setpoint mirror and knob
+    # ------------------------------------------------------------------ the TRV's own mode: auto, manual, off
 
     @callback
-    def mirror_target(self, target: float | None) -> None:
-        """Keep the TRV in heat mode with its setpoint equal to the room target."""
+    def follow_mode(self) -> None:
+        """Auto is normal operation. Manual and off are chosen on the TRV and last until it is in auto again.
+
+        A temperature must never be written: that switches the TRV to manual.
+        """
         st = self.hass.states.get(self.trv)
-        if not available(st) or target is None:
+        if not available(st):
             return
         assert st is not None
+        if "auto" not in (st.attributes.get("hvac_modes") or ("auto",)):
+            return
+        if self._to_auto:
+            if st.state == "auto":
+                self._to_auto = False
+                self._save()
+            else:
+                self._send_auto()
+            return
+        hand = {"auto": None, "off": HAND_OFF}.get(st.state, HAND_MANUAL)
+        if hand == self.hand:
+            return
+        before, self.hand = self.hand, hand
+        if hand is not None and self.calibration is not None and self.calibration.active:
+            self._end_calibration_now("stopped: the TRV is not in auto")
+        self.learner.restart_hold()
+        self.stepper.index = None
+        self._save()
+        if hand == HAND_MANUAL:
+            self._log("manual on the TRV: it follows its own temperature sensor and knob until it is in auto again")
+        elif hand is None:
+            self._log("back in auto: the room controls the valve again")
+        self.room.trv_mode_changed(self, before)
+
+    @callback
+    def return_to_auto(self) -> None:
+        self.hand = None
+        self._to_auto = True
+        self._mode_sent_at = None
+        self.stepper.index = None
+        self._save()
+        self._send_auto()
+
+    def _send_auto(self) -> None:
         now = self._now()
-        retry = float(self.opt(CONF_RETRY_MIN)) * 60
-        step = float(st.attributes.get("target_temp_step") or 0.5)
-        lo = st.attributes.get("min_temp")
-        hi = st.attributes.get("max_temp")
-        value = round(round(target / step) * step, 2)
-        if lo is not None:
-            value = max(float(lo), value)
-        if hi is not None:
-            value = min(float(hi), value)
-        reported = _float(st, "temperature")
-        if st.state != "heat":
-            if self._mode_sent_at is None or now - self._mode_sent_at >= retry:
-                self._mode_sent_at = now
-                self._spawn(self._call("climate", "set_hvac_mode", {"entity_id": self.trv, "hvac_mode": "heat"}))
-        if reported is not None and abs(reported - value) < 0.01:
-            self._sent_setpoint = value
-            return
-        if self._sent_setpoint == value and self._setpoint_sent_at is not None and now - self._setpoint_sent_at < retry:
-            return
-        self._sent_setpoint = value
-        self._setpoint_sent_at = now
-        self._save()  # a stale value after a power cut would look like a turned knob
-        self._spawn(self._call("climate", "set_temperature", {"entity_id": self.trv, "temperature": value}))
+        if self._mode_sent_at is None or now - self._mode_sent_at >= float(self.opt(CONF_RETRY_MIN)) * 60:
+            self._mode_sent_at = now
+            self._spawn(self._call("climate", "set_hvac_mode", {"entity_id": self.trv, "hvac_mode": "auto"}))
 
-    def _check_trv_setpoint(self, new_state: State | None) -> None:
-        if new_state is None or not available(new_state):
+    def _keep_plan_low(self, now: float) -> None:
+        """In auto the TRV would open by itself below the temperatures of its own weekly plan."""
+        if self._to_auto or self.hand is not None or len(self.plan_entities) != 7:
             return
-        reported = _float(new_state, "temperature")
-        if reported is None or self._sent_setpoint is None or abs(reported - self._sent_setpoint) < 0.01:
-            if self._knob_cancel:
-                self._knob_cancel()
-                self._knob_cancel = None
+        states = [self.hass.states.get(e) for e in self.plan_entities]
+        trv = _float(self.hass.states.get(self.trv), "temperature")
+        if trv is None or any(st is None or st.state == "unavailable" for st in states):
+            return  # not known now: keep what was found last
+        todo = {st.entity_id: _low_plan(st.state) for st in states if st is not None and st.state != _low_plan(st.state)}
+        self.plan_low = not todo and trv <= TRV_PLAN_C
+        if not todo or (self._plan_sent_at is not None and now - self._plan_sent_at < TRV_PLAN_RETRY_S):
             return
-        if self._knob_cancel:
-            self._knob_cancel()
+        if self._plan_sent_at is None:
+            self._log(f"the TRV's own weekly plan set to {TRV_PLAN_C} °C, so it doesn't open by itself in auto")
+        self._plan_sent_at = now
+        self._spawn(self._send_plan(todo))
 
-        @callback
-        def settled(_now: Any) -> None:
-            self._knob_cancel = None
-            st = self.hass.states.get(self.trv)
-            value = _float(st, "temperature")
-            if value is None or self._sent_setpoint is None or abs(value - self._sent_setpoint) < 0.01:
-                return
-            self._sent_setpoint = value
-            self._setpoint_sent_at = self._now()
-            self._save()
-            self.room.on_knob(self, value)
+    async def _send_plan(self, todo: dict[str, str]) -> None:
+        for entity_id, value in todo.items():
+            await self._call("text", "set_value", {"entity_id": entity_id, "value": value})
 
-        self._knob_cancel = async_call_later(self.hass, KNOB_DEBOUNCE_S, settled)
+    def _run_by_hand(self, now: float) -> None:
+        """The TRV's own thermostat opens to the top of the band or closes; only an open window keeps it closed."""
+        st = self.hass.states.get(self.trv)
+        heating = self.hand == HAND_MANUAL and st is not None and st.attributes.get("hvac_action") == "heating"
+        self.mapped = None
+        self.applied = self._pair(0)[0] if heating else 0
+        self.gate_reason = f"{self.hand} on the TRV"
+        self._was_limiting = False
+        self._write(self.applied, now, CAUSE_SETTING)
+        self.notify()
+
+    def _pair(self, opening: int) -> tuple[int, int]:
+        """Opening and closing degree for a valve at `opening`.
+
+        The TRV goes to its opening degree while it calls for heat and to 100 - closing degree while it doesn't.
+        In auto with the low weekly plan it never calls, so the closing degree alone places the valve. The opening
+        degree is then free for manual mode: turned up by hand, the TRV heats even without Home Assistant.
+        """
+        by_hand = self.band.full
+        if self.closing_entity is None:
+            return valve_pair(opening if self.hand is None else by_hand)
+        if self.hand is not None:
+            return (0 if self.room.window.open else by_hand), 100
+        if self.plan_low and not self._to_auto:
+            return by_hand, valve_pair(opening)[1]
+        return valve_pair(opening)
+
+    # ------------------------------------------------------------------ child lock
+
+    @callback
+    def child_lock_changed(self) -> None:
+        self._unlock = not self.room.child_lock
+        self._lock_sent_at = None
+        self.keep_child_lock(self._now())
+
+    def keep_child_lock(self, now: float) -> None:
+        """Lock again when someone unlocked it on the TRV. Without the room's lock, the TRV's own is left alone."""
+        st = self.hass.states.get(self.lock_switch) if self.lock_switch else None
+        if not available(st) or not (self.room.child_lock or self._unlock):
+            return
+        assert st is not None
+        want = "on" if self.room.child_lock else "off"
+        if st.state == want:
+            self._unlock = False
+            self._lock_sent_at = None
+            return
+        if self._lock_sent_at is not None and now - self._lock_sent_at < float(self.opt(CONF_RETRY_MIN)) * 60:
+            return
+        self._lock_sent_at = now
+        self._spawn(self._call("switch", f"turn_{want}", {"entity_id": self.lock_switch}))
 
     # ------------------------------------------------------------------ writing the TRV
 
@@ -857,7 +970,7 @@ class TrvController:
     def _valve_at(self, opening: int) -> bool:
         """The TRV reports this opening, so the write has arrived."""
         closing = _float(self.hass.states.get(self.closing_entity)) if self.closing_entity else None
-        return pair_reported(opening, _float(self.hass.states.get(self.opening_entity)), closing)
+        return pair_reported(self._pair(opening), _float(self.hass.states.get(self.opening_entity)), closing)
 
     def _keep_window_detection_off(self, now: float) -> None:
         """The TRV would take a cooling radiator for an open window and close the valve by itself."""
@@ -882,9 +995,9 @@ class TrvController:
             return
         reported_open = _float(op_state)
         reported_close = _float(self.hass.states.get(self.closing_entity)) if self.closing_entity else None
-        if not self.write_gate.should_write(opening, reported_open, reported_close, now):
+        if not self.write_gate.should_write(self._pair(opening), reported_open, reported_close, now):
             return
-        self.write_gate.mark_written(opening, now)
+        self.write_gate.mark_written(self._pair(opening), now)
         self._spawn(self._send_pair(opening, cause))
 
     def _count(self, opening: int, cause: str) -> None:
@@ -894,8 +1007,9 @@ class TrvController:
 
     async def _send_pair(self, opening: int, cause: str = CAUSE_REGULATION) -> None:
         self._count(opening, cause)
-        open_value, close_value = valve_pair(opening)
-        await self._call("number", "set_value", {"entity_id": self.opening_entity, "value": open_value})
+        open_value, close_value = self._pair(opening)
+        if open_value == opening or _float(self.hass.states.get(self.opening_entity)) != open_value:
+            await self._call("number", "set_value", {"entity_id": self.opening_entity, "value": open_value})
         if self.closing_entity:
             await self._call("number", "set_value", {"entity_id": self.closing_entity, "value": close_value})
 
@@ -969,7 +1083,7 @@ class TrvController:
             "valve_range": self.valve_range,
             "valve_range_trial": self.range.trial is not None,
             "next_valve_range_trial": ts(self.range.next_trial_at),
-            "cap": self.limiter.cap(self.band),
+            "cap": self.cap,
             "valve_moves": self.moves.summary(dt_util.now().date().isoformat()),
             "last_full_stroke": ts(self.exercise.last_stroke_at),
             "last_daily_move": ts(self.exercise.last_daily_at),
@@ -984,7 +1098,7 @@ class TrvController:
             "mapped": self.mapped,
             "applied": self.applied,
             "onboard": None if self.reading.raw is None else round(self.reading.raw, 1),
-            "cap": self.limiter.cap(self.band),
+            "cap": self.cap,
             "status": self.status,
         }
 
@@ -1003,7 +1117,9 @@ class TrvController:
             "auto_retry_at": self.auto_retry_at,
             "calibration": self.calibration.to_dict() if self.calibration and self.calibration.active else None,
             "calibration_auto": self.calibration_auto,
-            "sent_setpoint": self._sent_setpoint,
+            "hand": self.hand,
+            "to_auto": self._to_auto,
+            "plan_low": self.plan_low,
             "moved": [self.moved_to, self.moved_at, self.moved_temp],
         }
 

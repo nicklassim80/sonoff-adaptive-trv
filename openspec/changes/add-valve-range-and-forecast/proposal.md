@@ -8,13 +8,14 @@ The band above the crack point is 2 % for every TRV of a room. That suits narrow
 
 - Each TRV has its own valve range. It starts at the room's setting (2 %) and widens by itself when the room needs full heat and a wider opening measurably warms the radiator. It can also be set by hand.
 - Moves scale with the range, so a wide valve crosses its range in about as many moves as a narrow one.
-- The global settings can hold a weather entity. Rooms use its hourly forecast for the next 2 hours in regulation and preheating, and its current temperature when there is no outdoor sensor reading.
+- The global settings can hold a weather entity. Rooms use its hourly forecast for the next 3 hours in regulation and preheating, and its current temperature when there is no outdoor sensor reading.
 
 ## Capabilities
 
 ### New Capabilities
 - `valve-range`: per-TRV range above the crack point, found automatically or set by hand
-- `weather-forecast`: current weather and the 2-hour forecast in regulation and preheating
+- `weather-forecast`: current weather and the 3-hour forecast in regulation and preheating
+- `sun-forecast`: less heating ahead of sunny hours, one global setting
 
 ### Modified Capabilities
 

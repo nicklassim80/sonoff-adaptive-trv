@@ -11,7 +11,7 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.trv_crack_point.saver import Saver
 
-from .helpers import A, CLIMATE, DEMAND, follow_climate, follow_writes, set_onboard, setup_room, trv_of
+from .helpers import A, CLIMATE, DEMAND, follow_climate, follow_writes, set_onboard, setup_room, trv_of, turn
 
 
 async def _pass(hass, seconds):
@@ -59,11 +59,13 @@ async def test_settings_survive_a_power_cut(hass: HomeAssistant, hass_storage):
     entry.runtime_data.set_preset("eco")
     trv = trv_of(entry)
     trv.set_crack_manual(23)
+    turn(hass, A, "auto")
+    await hass.async_block_till_done()
     await _pass(hass, 15)
     stored_trv = hass_storage[f"trv_crack_point.{trv.key}"]["data"]
     assert hass_storage[f"trv_crack_point.room_{entry.entry_id}"]["data"]["preset"] == "eco"
     assert stored_trv["learner"]["crack"] == 23
-    assert stored_trv["sent_setpoint"] == 20.0  # else the TRV's own report looks like a turned knob
+    assert stored_trv["to_auto"] is False  # else a TRV in manual would be put back in auto
 
 
 async def test_unrelated_trv_reports_do_not_recompute(hass: HomeAssistant):

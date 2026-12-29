@@ -8,6 +8,7 @@ from 06:30, eco 20 °C from 22:00. Physical parameters are assumptions (see sim/
     python sim/room_sim.py            # default settings
     python sim/room_sim.py --ranges   # valves that need 2, 6 and 12 % above the crack point
     python sim/room_sim.py --forecast # regulation and preheat with a 0, 2 and 6 h forecast
+    python sim/room_sim.py --sun      # sunny days with and without less heat ahead of the sun
     python sim/room_sim.py --tune     # grid search over Kp, Ki, Ko and the default slope
 """
 
@@ -27,6 +28,7 @@ from core.limiter import Limiter  # noqa: E402
 from core.mapping import Band, CalmStepper  # noqa: E402
 from core.preheat import CycleTracker, PreheatModel, PreheatPlan, PreheatSettings  # noqa: E402
 from core.regulation import RegulationSettings, Regulator  # noqa: E402
+from core.sun import SunForecast, SunHold, SunSettings  # noqa: E402
 from core.valverange import KEPT, STARTED, RangeSettings, ValveRange  # noqa: E402
 
 MIN = 60.0
@@ -150,6 +152,10 @@ def simulate(
     forecast_use: str = "both",  # regulation | preheat | both
     fronts: int | None = None,  # seed for changeable weather instead of the calm weeks
     range_settings: RangeSettings | None = None,
+    sun_at=None,  # sun strength (0..1) by minute
+    sun_gain: float = 0.0,  # room warmed by the full sun, K per minute
+    sun: SunSettings | None = None,
+    sun_told=None,  # what the forecast says, if it is wrong
 ) -> Outcome:
     reg = reg or RegulationSettings()
     pre = pre or PreheatSettings()
@@ -163,6 +169,8 @@ def simulate(
         tr.range.auto = auto_range
     range_settings = range_settings or RangeSettings()
     regulator = Regulator()
+    sun = sun or SunSettings()
+    sun_fc, sun_hold = SunForecast(), SunHold()
     model = PreheatModel()
     tracker = CycleTracker()
     plan = PreheatPlan()
@@ -192,7 +200,13 @@ def simulate(
                 plan.stop()
         sensed = round(room / house.sensor_step) * house.sensor_step
 
+        if sun.enabled and m % 30 == 0:
+            told = sun_told or sun_at
+            sun_fc.set([(h * 60 * MIN, told(h * 60)) for h in range(m // 60, m // 60 + 12)], t)
+        less = 0.0
         if m % cycle_min == 0 or cause_bypass:
+            if sun.enabled:
+                less = sun_hold.reduction(sensed, target, sun_fc.rise(t, sun.hours), sun)
             when, nxt = next_change(m)
             ant = model.anticipation_min(sensed, nxt, used if forecast_use != "regulation" else outdoor, pre)
             regulate_with = used if forecast_use != "preheat" else outdoor
@@ -209,12 +223,12 @@ def simulate(
                 if sensed >= target - pre.handover_k or t > plan.slot_time + 3600:
                     plan.stop()
                     cause_bypass = True
-                    demand = regulator.update(t, sensed, target, regulate_with, reg)
+                    demand = regulator.update(t, sensed, target, regulate_with, reg, sun=less)
                 else:
                     demand = 100.0
                     regulator.last_at = t
             else:
-                demand = regulator.update(t, sensed, target, regulate_with, reg)
+                demand = regulator.update(t, sensed, target, regulate_with, reg, sun=less)
             limited = any(tr.limited for tr in trvs)
             cycle = tracker.feed(t, sensed, target, outdoor, demand, True, limited, pre)
             if cycle is not None:
@@ -251,6 +265,8 @@ def simulate(
             r.cover += r.k_cover * (room + r.cover_coupling * (r.rad - room) - r.cover)
             heat += r.k_room_heat * (r.rad - room)
             out.max_over_limit = max(out.max_over_limit, r.cover - LIMIT)
+        if sun_at is not None:
+            heat += sun_gain * sun_at(m)
         room += heat - house.k_room_loss * (room - outdoor)
 
         # Metrics
@@ -357,7 +373,7 @@ def ranges() -> None:
 
 
 def forecasts() -> None:
-    for hours in (0, 2, 6):
+    for hours in (0, 2, 3, 6):
         print(summary(f"calm weather, forecast {hours} h", simulate(forecast_h=hours)))
         runs = [simulate(forecast_h=hours, fronts=seed) for seed in range(1, 6)]
         errs = [e for o in runs for e in o.preheat_errors if e is not None]
@@ -367,7 +383,30 @@ def forecasts() -> None:
         )
 
 
+def sunny(minute: float) -> float:
+    """Clear sky 09-16 every second day, overcast on the others."""
+    h = minute / 60 % 24
+    return 0.0 if minute // 1440 % 2 else max(0.0, min(1.0, h - 8.5, 16.5 - h))
+
+
+def suns() -> None:
+    rooms = {"sunny room": (sunny, 0.02, None), "room without sun": (sunny, 0.0, None), "sun fails to come": (lambda m: 0.0, 0.0, sunny)}
+    for name, (at, gain, told) in rooms.items():
+        for label, s in (("off", SunSettings()), ("on", SunSettings(enabled=True))):
+            o = simulate(keep_series=True, sun_at=at, sun_gain=gain, sun=s, sun_told=told)
+            days = {m // 1440 for m in o.minutes if m >= 7 * 1440 and m // 1440 % 2 == 0}
+            pick = [(m, r, a) for m, r, a in zip(o.minutes, o.room, o.demand) if m // 1440 in days]
+            peak = sum(max(r for m, r, _ in pick if m // 1440 == d) for d in days) / len(days)
+            low = min(r for m, r, _ in pick if 7 * 60 <= m % 1440 < 22 * 60)
+            over = sum(5 for _, r, _ in pick if r > COMFORT + 0.5) / 60 / len(days)
+            heat = sum(a for *_, a in pick) / len(pick)
+            print(f"{name:<18} sun {label:<3} mean daily peak {peak:.2f} C  above 21.5: {over:.1f} h/day  coldest 07-22 {low:.2f}  demand {heat:.1f} %  moves {o.moves_per_day_steady}")
+
+
 def main() -> None:
+    if "--sun" in sys.argv:
+        suns()
+        return
     if "--ranges" in sys.argv:
         ranges()
         return

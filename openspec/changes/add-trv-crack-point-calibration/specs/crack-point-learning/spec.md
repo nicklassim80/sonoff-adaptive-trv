@@ -42,7 +42,7 @@ Each TRV SHALL have a resting difference: the normal gap between its raw onboard
 - **THEN** −2.5 K is used and samples no longer change it
 
 ### Requirement: Flow detection at open positions
-A hold is a period of at least the hold time (default 30 minutes) at one unchanged applied opening. At an opening at or above the crack point, a rise of the raw onboard temperature of at least the flow threshold (default 1.0 K) SHALL count as flow. A rise of at most the no-flow threshold (default 0.2 K) SHALL count as no flow. Anything in between is inconclusive.
+A hold is a period of at least the hold time (default 30 minutes) at one unchanged applied opening. At an opening at or above the crack point, a rise of the raw onboard temperature of at least the flow threshold (default 1.0 K) SHALL count as flow. A rise of at most the no-flow threshold (default 0.2 K) after 60 minutes SHALL count as no flow, because some radiators need 40 minutes to react. Anything in between after 60 minutes is inconclusive.
 
 #### Scenario: Flow detected
 - **GIVEN** the room is 22.5 °C, the resting difference is 0 K, and the opening has been 21 for 30 minutes, entered from 20
@@ -50,7 +50,7 @@ A hold is a period of at least the hold time (default 30 minutes) at one unchang
 - **THEN** the hold is classified as flow
 
 #### Scenario: Inconclusive hold
-- **WHEN** the raw onboard temperature rose by 0.5 K during a 30-minute hold
+- **WHEN** the raw onboard temperature rose by 0.5 K during a 60-minute hold
 - **THEN** no evidence is recorded
 
 #### Scenario: Hold entered from a higher opening
@@ -102,6 +102,25 @@ A hold at the crack point classified as no flow, while the room temperature is n
 
 #### Scenario: Room already warm
 - **WHEN** a hold at the crack point shows no flow while the room is more than 0.2 K above target
+- **THEN** no evidence is recorded
+
+### Requirement: No heat above the crack point raises it
+Most valves rest above the crack point, so those openings SHALL be judged too, every 60 minutes at one unchanged opening. A raw onboard temperature that rose at most the no-flow threshold, and is at most 0.5 K above room plus resting difference and at most 2 K above the room, SHALL record dead-band evidence, whatever the room target. Heat at that opening or a lower one SHALL clear the evidence.
+
+#### Scenario: Cold two openings above the crack point
+- **GIVEN** crack point 20, the valve at 22 and another TRV that is hot
+- **WHEN** the TRV stays as cold as its resting difference for 3 hours
+- **THEN** the crack point becomes 21
+
+#### Scenario: Steady heat
+- **WHEN** the TRV holds 24.5 °C in a room of 19.4 °C without rising
+- **THEN** no evidence is recorded
+
+### Requirement: No-heat evidence needs running heating
+No-heat evidence above the crack point MUST only count while the heating is known to run: the heat source is on, or another TRV of the home is at least 4 K above its room.
+
+#### Scenario: Heating off
+- **WHEN** all TRVs of the home are cold and no heat source is set up
 - **THEN** no evidence is recorded
 
 ### Requirement: Evidence reset

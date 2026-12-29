@@ -62,6 +62,22 @@ def scheduler_acts_on(state: State, climate_entity: str) -> bool:
     return any(isinstance(a, dict) and _targets(a, climate_entity) for a in state.attributes.get("actions") or [])
 
 
+def trigger_time(state: State | None) -> float | None:
+    """When an enabled HACS Scheduler switch acts next."""
+    when = _parse_time(state.attributes.get("next_trigger")) if state is not None and state.state != "off" else None
+    return None if when is None else when.timestamp()
+
+
+def makes_call(state: State | None, climate_entity: str, change: dict[str, Any]) -> bool:
+    """One of the schedule's actions sets exactly this preset, temperature or mode on the thermostat."""
+    for action in (state.attributes.get("actions") or []) if state is not None else []:
+        if isinstance(action, dict) and _targets(action, climate_entity):
+            data = action.get("service_data") or action.get("data") or {}
+            if all(data.get(key) == value for key, value in change.items()):
+                return True
+    return False
+
+
 def find_schedulers(hass: HomeAssistant, climate_entity: str | None) -> list[str]:
     """HACS Scheduler switches with an action on the room's thermostat."""
     if not climate_entity:

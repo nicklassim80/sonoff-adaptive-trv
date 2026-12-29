@@ -174,15 +174,15 @@ Each cycle line holds:
 
 The buffer is persisted with the room state, so it survives a restart. It is exported via `diagnostics.py`, and the last line shows on the room demand sensor. The size is fixed by time (4 h), not by line count, so a changed cycle keeps the window.
 
-### 9. TRV setpoint mirrors the room target; the knob sets it
+### 9. Auto is normal operation; manual on the TRV is the emergency mode
 
-The opening and closing degrees are always written as a pair (O, 100 − O). So the valve sits at O whether or not the TRVZB's own regulation thinks it is heating, and its setpoint has no effect on the valve. That frees the setpoint to be useful:
-- **Mirror:** every TRV is kept in heat mode with its setpoint equal to the room target, rounded to the TRV's 0.5 °C step. The TRV's display shows the room target. Writing a setpoint is a radio message only; the motor doesn't move.
-- **Knob:** the room remembers the setpoint it last wrote to each TRV. A reported setpoint that differs, and has been stable for 10 s (so a knob turned in steps counts once), is a change by hand. It becomes the room's manual target (preset none), is mirrored to the other TRVs, and stops a running preheat.
-- A TRV mode changed on the device is set back to heat, at most once per retry interval.
+Tried on a real TRVZB (2026-12-29): writing a setpoint in auto switches the TRV to manual; the knob does nothing in auto; a button press on a lit display switches between auto and manual; manual remembers its last setpoint. The TRV goes to its opening degree while it calls for heat and to 100 − closing degree while it doesn't, in both modes.
+
+- **Auto:** the TRV follows its own weekly plan. With 7 °C all week it never calls, so the closing degree alone places the valve. That leaves the opening degree free, and one write per move is enough.
+- **Manual:** the opening degree already stands at the top of the band, so the TRV heats by its own sensor and knob, also with Home Assistant down. Then the closing degree is still the last regulated one, so turned down it returns to that opening; with Home Assistant up it is set to 100.
+- The low plan counts only when all seven days and the TRV's setpoint in auto report it. Until then the pair (O, 100 − O) keeps the valve at O either way.
+- The price: the TRV's display shows 7 °C in auto, not the room target.
 - **Off mode** (without frost need) sends each TRV to its closed position, crack point − 1, not 0. That saves motor travel, and the monthly stroke covers the full range.
-
-Task 1.1 checks on a real TRVZB that a setpoint far below the onboard reading doesn't move the valve when the pair is written.
 
 ### 10. Old VTherm-mode entries
 
@@ -220,14 +220,14 @@ A per-TRV exercise scheduler is driven by the room's tick:
 
 ## Risks / Trade-offs
 
-- [The TRVZB still moves the valve when its own setpoint is below its onboard reading, even with the pair written] → Task 1.1 runs first, on a real TRV. If it does, fall back to keeping the setpoint at max and dropping knob control.
+- [A firmware update restores the TRV's weekly plan] → It is checked every minute and written again; until then the pair is used.
 - [HACS Scheduler attribute or service names differ] → Task 1.1 reads them from the installed Scheduler. If `run_action` is missing, the room applies the action directly.
 - [Few full-demand cycles, so learning is slow and the first preheats start late] → PI saturation also counts as a cycle; the default slope is conservative (starts early, not late); the slope and cycle count show on sensors.
 - [The outdoor fit is unstable with little spread] → It's used only with 6+ cycles over 5 K+ and `b ≥ 0`; otherwise the mean is used.
 - [The onboard limit makes preheat cycles slower than the radiator could manage] → That's intended, since a real preheat is limited the same way. Cycles are flagged so this can be analysed.
 - [Calm movement makes the room react slower to real changes] → Target and preset changes, preheat and off bypass it. Errors beyond the deadband still move the demand every cycle, and only the valve's step-by-step following is slowed. Simulation checks room accuracy together with the move count.
 - [Exercise adds motor moves] → Both exercises run only below 10 °C outside. The daily one adds at most two moves per TRV per day, and none on days the TRV reached the top of its band anyway.
-- [The setpoint mirror adds Zigbee messages] → One per TRV per target change; no motor movement.
+- [The weekly plan is seven messages per TRV] → Written once, and retried at most once an hour.
 - [One loop for unequal radiators] → Each TRV maps the same demand onto its own band, and the onboard limit caps the hot one.
 - [Deleting VTherm mode breaks existing users] → The rollout of the VTherm version has not happened (tasks 6.x of `add-trv-crack-point-calibration`). Old entries get a repair issue with their crack point.
 

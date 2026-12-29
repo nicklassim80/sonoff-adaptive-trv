@@ -85,6 +85,26 @@ In heat mode the room SHALL compute one demand (0–100 %) per regulation cycle 
 - **WHEN** the room thermostat is set to off and frost protection is not needed
 - **THEN** the demand is 0 % and every TRV in the room goes to its closed position (crack point − 1), not to 0
 
+### Requirement: Boost
+The room thermostat SHALL offer a preset boost. It MUST give a demand of 100 % for at most the boost time (global setting, default 30 minutes), or until the room is the boost rise (global setting, default 2 K) above its target, or above its temperature at the start if that was higher. The room MUST then return to the preset or target from before. Every TRV MUST go at once to 1 % above the top of its own control band, and its onboard temperature limit MUST NOT apply while the boost heats. The limit MUST apply again as soon as the boost ends, and what it learned before MUST be kept. Any other preset or target MUST end the boost and apply instead; preset none MUST only end it. An open window MUST pause the heating while the boost time runs on. A boost MUST survive a restart. It MUST be refused while the room is off or a TRV calibrates, and no calibration or preheat starts during it.
+
+#### Scenario: Boost for its full time
+- **GIVEN** a room in eco at 20 °C
+- **WHEN** boost is chosen and the room does not reach 22 °C within 30 minutes
+- **THEN** the demand is 100 % for 30 minutes, and the room is then back in eco at 20 °C
+
+#### Scenario: Boosted room gets warm
+- **WHEN** the boosted room reaches the boost target
+- **THEN** the boost ends within a minute and the preset from before returns
+
+#### Scenario: Boost at the onboard limit
+- **WHEN** a TRV passes its onboard temperature limit during a boost
+- **THEN** its valve stays open until the boost ends, and is then throttled
+
+#### Scenario: Schedule during a boost
+- **WHEN** a schedule switches the room to comfort during a boost
+- **THEN** the boost ends and the room is in comfort
+
 ### Requirement: Steady demand near target
 The demand SHALL change as little as possible once the room is near target. While the room is within the deadband of the target (expert setting, default ±0.2 K), the demand MUST be held at its last value, with no proportional or integral change. The defaults MUST favour slow, integral-led changes, so the demand settles on the lowest value that holds the target.
 
@@ -131,41 +151,71 @@ A TRV SHALL be written only when its applied opening changes, or when its report
 - **WHEN** the room sensor reports many small changes within one regulation cycle
 - **THEN** no TRV is written until the next cycle, and then only if its applied opening changes
 
-### Requirement: TRV setpoint shows the room target
-Every TRV in a room SHALL be kept in heat mode with its setpoint equal to the room target, rounded to the TRV's step. Its setpoint MUST NOT affect the valve position, which comes only from the opening and closing degrees written together. A TRV set to another mode on the device MUST be set back to heat, at most once per retry interval.
+### Requirement: TRVs run in auto
+Every TRV in a room SHALL be put in auto mode once, and its own weekly plan set to 7 °C at all times. The integration MUST NOT write a TRV's setpoint, because that switches it to manual. Once the TRV reports the low plan, the closing degree alone MUST place the valve, and the opening degree MUST stay at the top of the TRV's band, ready for manual mode. Until then both degrees MUST be written as the same opening.
 
-#### Scenario: Preset change shown on the TRVs
-- **WHEN** the room changes from eco (20 °C) to comfort (21 °C)
-- **THEN** every TRV in the room shows setpoint 21 °C, and no valve moves because of it
+#### Scenario: New TRV
+- **WHEN** a TRV in manual mode is added to a room
+- **THEN** it is set to auto, its weekly plan is set to 7 °C, and its valve doesn't move because of that
 
-### Requirement: Target set by hand on a TRV
-A setpoint change made on a TRV itself SHALL become the room's manual target (preset none), once the setpoint has been unchanged for 10 seconds. The room MUST then show that target on its other TRVs. It MUST stop a running preheat and be kept until the next scheduled change. A setpoint the integration wrote itself MUST NOT count as a change by hand.
+#### Scenario: Valve closed in auto
+- **GIVEN** a TRV with crack point 21 and range 2 in auto, with the low plan
+- **WHEN** the room needs no heat
+- **THEN** its opening degree is 23 and its closing degree places the valve at 20
 
-#### Scenario: Knob turned to 22 °C
-- **GIVEN** a room in comfort at 21 °C with TRVs A and B
-- **WHEN** someone turns A's knob to 22 °C
-- **THEN** 10 seconds later the room target is 22 °C with preset none, B shows 22 °C, and the logbook says the target was set on A
+### Requirement: Manual on a TRV
+A TRV set to manual on the device SHALL follow its own temperature sensor and knob until it is in auto again, also when Home Assistant is down. Its opening degree MUST be the top of its band and its closing degree 100, or both closed while a window is open. The room MUST go on with its other TRVs. A running calibration of that TRV MUST stop, and no learning, calibration, exercise or onboard limit applies to it meanwhile.
 
-#### Scenario: Knob turned in steps
-- **WHEN** someone turns A's knob from 21 to 23 °C in four 0.5 °C steps within 5 seconds
-- **THEN** the room target changes once, to 23 °C
+#### Scenario: Button pressed
+- **GIVEN** a room with TRVs A and B in auto
+- **WHEN** someone presses A to manual
+- **THEN** A opens and closes by its own sensor, B follows the room, and the logbook tells it
 
-#### Scenario: Next scheduled change
-- **GIVEN** the target was set to 22 °C on a TRV
-- **WHEN** the scheduler switches the room to eco
-- **THEN** the target becomes 20 °C and every TRV shows 20 °C
+#### Scenario: Back to auto
+- **WHEN** someone presses A back to auto
+- **THEN** the room controls A's valve again
+
+#### Scenario: Home Assistant down
+- **GIVEN** Home Assistant is down and A's valve is closed in auto
+- **WHEN** someone presses A to manual and turns it above its own temperature
+- **THEN** A opens to the top of its band
+
+### Requirement: Off on a TRV
+A TRV turned to off on the device SHALL switch the whole room off, with frost protection. Turning it on again on the device MUST switch the room on. Switching the room on from Home Assistant MUST return that TRV to auto, and switching the room off MUST return TRVs in manual to auto.
+
+#### Scenario: Turned down to OF
+- **WHEN** someone turns TRV A to OF
+- **THEN** the room thermostat is off and the room's other TRVs close
+
+### Requirement: Child lock
+Each room SHALL have a child lock switch, off by default, for all its TRVs. While it is on, a TRV unlocked on the device MUST be locked again, at most once per retry interval. Switching it off MUST unlock the TRVs once. While it is off, a lock set on the device MUST be left alone.
+
+#### Scenario: Unlocked on the TRV
+- **GIVEN** the room's child lock is on
+- **WHEN** someone unlocks a TRV by holding its button
+- **THEN** it is locked again within 5 minutes
 
 ### Requirement: Room sensor unavailable
-When the room sensor is unavailable, the room SHALL keep its last demand for 30 minutes. After that it MUST use the fallback demand (expert setting, default 30 %) and raise a repair issue until the sensor is back. Crack point learning, automatic searches and preheat learning MUST pause meanwhile.
+When the room sensor is unavailable, or its device has reported nothing for 6 hours, the room SHALL keep its last demand for 30 minutes. After that it MUST use the fallback demand (expert setting, default 30 %) and raise a repair issue until the sensor is back. A restart counts the same way: the room goes on with its last demand, and the 30 minutes run from the start. Crack point learning, automatic searches and preheat learning MUST pause meanwhile.
 
 #### Scenario: Sensor battery empty
 - **GIVEN** the room demand was 60 %
 - **WHEN** the room sensor has been unavailable for 31 minutes
 - **THEN** the demand is 30 %, a repair issue names the room, and learning is paused
 
+#### Scenario: Sensor silent
+- **GIVEN** a room sensor whose battery died, so that it still shows 20.5 °C
+- **WHEN** no entity of its device has reported for 6 hours and 31 minutes
+- **THEN** the demand is 30 % and a repair issue names the room
+
 #### Scenario: Sensor back
 - **WHEN** the room sensor reports again
-- **THEN** the repair issue is removed and normal regulation resumes in the next cycle
+- **THEN** the repair issue is removed and normal regulation resumes at once
+
+#### Scenario: Sensor comes back a little after a restart
+- **GIVEN** the room demand was 60 % before the restart
+- **WHEN** the room sensor reports 1 minute after the start
+- **THEN** the demand stayed 60 %, no repair issue was raised, and the valves were left alone meanwhile
 
 ### Requirement: Outdoor sensor unavailable
 When the outdoor sensor is set but unavailable, the room SHALL regulate without the outdoor term, and preheating MUST use its outdoor-independent slope. No repair issue is raised.

@@ -35,6 +35,10 @@ CLIMATE = "climate.living_room"
 DEMAND = "sensor.living_room_demand"
 
 
+DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+PLAN = "00:00/16 07:00/19 10:00/16 23:00/16"
+
+
 @dataclass(frozen=True)
 class Trv:
     slug: str
@@ -64,6 +68,14 @@ class Trv:
     @property
     def window(self) -> str:
         return f"switch.{self.slug}_open_window"
+
+    @property
+    def lock(self) -> str:
+        return f"switch.{self.slug}_child_lock"
+
+    @property
+    def plan(self) -> list[str]:
+        return [f"text.{self.slug}_weekly_schedule_{day}" for day in DAYS]
 
     def ours(self, platform: str, key: str) -> str:
         return f"{platform}.{self.slug}_crack_point_{key}"
@@ -120,6 +132,11 @@ def add_trv(
     ent("number", "local_temperature_calibration", trv.calib)
     ent("select", "temperature_sensor_select", trv.select)
     ent("switch", "open_window", trv.window)
+    ent("switch", "child_lock", trv.lock)
+    for day, entity_id in zip(DAYS, trv.plan):
+        ent("text", f"weekly_schedule_{day}", entity_id)
+        hass.states.async_set(entity_id, PLAN)
+    hass.states.async_set(trv.lock, "off")
 
     set_onboard(hass, onboard, offset, trv, setpoint=setpoint)
     hass.states.async_set(trv.opening, str(opening))
@@ -291,6 +308,7 @@ def follow_climate(hass: HomeAssistant) -> list:
         state = old.state
         if "temperature" in call.data:
             attrs["temperature"] = call.data["temperature"]
+            state = "heat"  # the real TRV leaves auto when its setpoint is written
         if "hvac_mode" in call.data:
             state = call.data["hvac_mode"]
         hass.states.async_set(entity_id, state, attrs)
@@ -307,3 +325,33 @@ def fix_demand(entry, value: float) -> None:
     room.regulator.integral = float(value)
     room.regulator.in_band = False
     room.recompute()
+
+
+def turn(hass: HomeAssistant, trv: Trv, mode: str, setpoint: float | None = None, action: str = "idle") -> None:
+    """Someone presses or turns the TRV itself."""
+    attrs = {**hass.states.get(trv.climate).attributes, "hvac_action": action}
+    if setpoint is not None:
+        attrs["temperature"] = setpoint
+    hass.states.async_set(trv.climate, mode, attrs)
+
+
+def follow_device(hass: HomeAssistant) -> tuple[list, list, list]:
+    """Everything a real TRV follows: valve degrees, mode, weekly plan and child lock. Returns the calls."""
+    valve, climate, other = follow_writes(hass), follow_climate(hass), []
+
+    async def text(call):
+        other.append(call)
+        entity_id = call.data["entity_id"]
+        hass.states.async_set(entity_id, call.data["value"])
+        trv = next(t for t in (A, B, C) if entity_id in t.plan)
+        if hass.states.get(trv.climate).state == "auto":
+            turn(hass, trv, "auto", 7.0)
+
+    async def switch(call):
+        other.append(call)
+        hass.states.async_set(call.data["entity_id"], call.service.removeprefix("turn_"))
+
+    hass.services.async_register("text", "set_value", text)
+    hass.services.async_register("switch", "turn_on", switch)
+    hass.services.async_register("switch", "turn_off", switch)
+    return valve, climate, other

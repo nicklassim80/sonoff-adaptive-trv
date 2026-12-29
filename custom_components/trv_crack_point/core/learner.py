@@ -3,14 +3,20 @@
 A *hold* is a period at one unchanged applied opening. It is judged once:
 - at an open position (>= crack point), entered from a lower opening with the cover starting
   within the leak margin of room temperature + the TRV's resting difference, after `hold_time_s`: rise >= flow threshold ->
-  flow, rise <= no-flow threshold -> no flow, else inconclusive;
+  flow, after `no_heat_time_s` (some radiators need 40 min) rise <= no-flow threshold -> no flow,
+  else inconclusive;
 - at the closed position, after `settle_time_s` (radiator covers keep heat): raw temperature
   >= room + resting difference + leak margin and not fallen over the last `slope_window_s` -> leak; within the margin
   of room -> closed; still high but falling -> wait. A long closed period is judged again after
   every further settle period.
 
+Most valves rest above the crack point, so those openings are *watched* too: a TRV that has not warmed
+for `no_heat_time_s` and still reads like a cold one (at most `cold_margin_k` over room + resting
+difference and `cold_max_k` over the room) gets no water there, so the crack point is higher. This is
+judged again every `no_heat_time_s`, and only while the heating is known to run (`heat_on`).
+
 Leak evidence lowers the crack point, dead-band evidence (no flow at the crack point while the
-room is not more than `room_tolerance_k` above target) raises it. Changes are +-1, need `required_evidence` consecutive
+room is not more than `room_tolerance_k` above target, or no heat above it) raises it. Changes are +-1, need `required_evidence` consecutive
 evidences, at most one per cooldown, within +-`learning_range` of the learning centre.
 
 The learning centre (`expected`) is the last calibrated or manually set crack point. Until a
@@ -44,11 +50,15 @@ EVENT_BOUND = "bound_reached"
 EVENT_HOLD = "hold_judged"
 
 HISTORY_LEN = 10
+WATCH_GAP_S = 300.0  # samples further apart than this start the watch over
 
 
 @dataclass(frozen=True)
 class LearnerSettings:
     hold_time_s: float = 30 * 60
+    no_heat_time_s: float = 3600
+    cold_margin_k: float = 0.5
+    cold_max_k: float = 2.0
     settle_time_s: float = 2 * 3600
     slope_window_s: float = 30 * 60
     flow_threshold_k: float = 1.0
@@ -74,6 +84,18 @@ class Sample:
     target: float | None
     gate_ok: bool
     gate_reason: str | None = None
+    heat_on: bool = False  # hot water is known to run: a cold TRV is not just the heating being off
+
+
+@dataclass
+class Watch:
+    """An unchanged opening above the crack point, for one `no_heat_time_s` at a time."""
+
+    opening: int
+    offset: float
+    since: float
+    last: float
+    low: float
 
 
 @dataclass
@@ -112,12 +134,14 @@ class Learner:
         self.settings = settings or LearnerSettings()
         self.leak_count = 0
         self.dead_count = 0
+        self.dead_at: int | None = None  # highest opening among the no-flow evidence
         self.last_change_at: float | None = None
         self.bound_reached = False
         self.history: list[dict[str, Any]] = []
         self.last_hold: dict[str, Any] | None = None
         self.gate_reason: str | None = None
         self._hold: Hold | None = None
+        self._watch: Watch | None = None
         self.resting = RestingDifference()
 
     # ------------------------------------------------------------------ public API
@@ -169,6 +193,7 @@ class Learner:
                     # A long closed period is judged again after every settle period: the leak
                     # test is absolute (excess over room), so repeated judgements are sound.
                     self._start_hold(s, False)
+        events.extend(self._watch_above(s, usable))
 
         events.extend(self._maybe_apply(s.now))
         return events
@@ -201,13 +226,48 @@ class Learner:
     def reset_evidence(self) -> None:
         self.leak_count = 0
         self.dead_count = 0
+        self.dead_at = None
         self.bound_reached = False
 
     def restart_hold(self) -> None:
         """Discard the current hold (e.g. after recalibration or calibration)."""
-        self._hold = None
+        self._hold = self._watch = None
 
     # ------------------------------------------------------------------ internals
+
+    def _watch_above(self, s: Sample, usable: bool) -> list[Event]:
+        """No-flow evidence at an opening above the crack point; heat there takes such evidence back."""
+        w = self._watch
+        if not usable or s.room is None or s.applied <= max(self.crack, s.closed):
+            self._watch = None
+            return []
+        assert s.raw is not None
+        if w is None or (w.opening, w.offset) != (s.applied, s.offset) or s.now - w.last > WATCH_GAP_S:
+            w = self._watch = Watch(s.applied, s.offset, s.now, s.now, s.raw)
+        w.last, w.low = s.now, min(w.low, s.raw)
+        if s.now - w.since < self.settings.no_heat_time_s:
+            return []
+        st, rise, resting, diff = self.settings, s.raw - w.low, self.resting_value, s.raw - s.room
+        w.since, w.low = s.now, s.raw
+        if resting is None:
+            return []
+        heats = rise >= st.flow_threshold_k or diff >= resting + st.leak_margin_k
+        if heats and self.dead_at is not None and w.opening <= self.dead_at:
+            self.dead_count, self.dead_at = 0, None
+        if (
+            not s.heat_on
+            or rise > st.no_flow_threshold_k
+            or diff > min(resting + st.cold_margin_k, st.cold_max_k)
+        ):
+            return []
+        self.last_hold = {"opening": w.opening, "result": NO_FLOW, "rise_k": round(rise, 2), "at": s.now}
+        self._no_flow_at(w.opening)
+        return [Event(EVENT_HOLD, dict(self.last_hold))]
+
+    def _no_flow_at(self, opening: int) -> None:
+        self.leak_count = 0
+        self.dead_count += 1
+        self.dead_at = max(opening, self.dead_at or 0)
 
     def _start_hold(self, s: Sample, from_below: bool) -> None:
         self._hold = Hold(
@@ -268,6 +328,8 @@ class Learner:
         rise = s.raw - hold.start_temp
         if rise >= st.flow_threshold_k:
             return FLOW
+        if elapsed < st.no_heat_time_s:
+            return None  # it may still come
         if rise <= st.no_flow_threshold_k:
             return NO_FLOW
         return INCONCLUSIVE
@@ -283,12 +345,12 @@ class Learner:
             "at": s.now,
         }
         if verdict == LEAK:
-            self.dead_count = 0
+            self.dead_count, self.dead_at = 0, None
             self.leak_count += 1
         elif verdict == CLOSED:
             self.leak_count = 0  # breaks a run of consecutive leaks
-        elif verdict == FLOW and hold.opening == self.crack:
-            self.dead_count = 0  # breaks a run of consecutive no-flow holds
+        elif verdict == FLOW and hold.opening <= max(self.crack, self.dead_at or 0):
+            self.dead_count, self.dead_at = 0, None  # breaks a run of consecutive no-flow holds
         elif (
             verdict == NO_FLOW
             and hold.opening == self.crack
@@ -296,8 +358,7 @@ class Learner:
             and s.target is not None
             and s.room <= s.target + self.settings.room_tolerance_k
         ):
-            self.leak_count = 0
-            self.dead_count += 1
+            self._no_flow_at(hold.opening)
         return Event(EVENT_HOLD, dict(self.last_hold))
 
     def _maybe_apply(self, now: float) -> list[Event]:
@@ -341,6 +402,7 @@ class Learner:
             "suggested": self.suggested,
             "leak_count": self.leak_count,
             "dead_count": self.dead_count,
+            "dead_at": self.dead_at,
             "last_change_at": self.last_change_at,
             "bound_reached": self.bound_reached,
             "history": list(self.history),
@@ -357,6 +419,7 @@ class Learner:
         learner.suggested = bool(data.get("suggested", False))
         learner.leak_count = int(data.get("leak_count", 0))
         learner.dead_count = int(data.get("dead_count", 0))
+        learner.dead_at = data.get("dead_at")
         learner.last_change_at = data.get("last_change_at")
         learner.bound_reached = bool(data.get("bound_reached", False))
         learner.history = list(data.get("history", []))[-HISTORY_LEN:]

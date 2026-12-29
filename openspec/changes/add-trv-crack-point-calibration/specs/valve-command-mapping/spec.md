@@ -36,7 +36,7 @@ Demand 0 % SHALL map to the closed position. Any demand above 0 % SHALL map to a
 ### Requirement: Onboard temperature limit
 A radiator answers a valve move only after 20-60 minutes, so the limit MUST use few, direct moves and remember them. The limit is a maximum: the limiter SHALL act on the expected temperature, the last raw onboard temperature plus its rise over the next 25 minutes. When the expected or measured temperature reaches the limit, the TRV SHALL go at once to the next lower opening (1 %, or a quarter of a wide range), which becomes its ceiling: the applied opening is the lower of the mapped opening and the ceiling. Reaching the limit at an opening from the crack point up MUST NOT take the ceiling below the crack point.
 
-The valve SHALL close while the temperature heads for the limit by 0.02 K a minute or more, when it is 0.5 K above the limit, or still at the limit one settle time (default 45 min) after the move; in the last case the ceiling drops once more. Heat still arriving within the settle time after a move down MUST NOT lower the ceiling again. It SHALL reopen straight to the ceiling at the limit minus the release margin (default 2 K), once the temperature no longer rises. When the TRV has been at its ceiling and at or below the release temperature for 2 hours, the ceiling SHALL rise by one opening. If the closed position (crack point − 1) does not cool the TRV, because it is 1 K above the limit or still at the limit one settle time later, the valve SHALL go to 0 %; in the second case the ceiling goes one below the closed position, and when the first case happens twice in a row the ceiling drops by one, also below the crack point. The ceiling SHALL survive a restart and be cleared by a new crack point or limit.
+The valve SHALL close while the temperature heads for 1.5 K or more above the limit, when it is 0.5 K above the limit, or still at the limit one settle time (default 45 min) after the move; in the last case the ceiling drops once more. Heat still arriving within the settle time after a move down MUST NOT lower the ceiling again. It SHALL reopen straight to the ceiling at the limit minus the release margin (default 2 K), once the temperature no longer rises. When the TRV has been at its ceiling and at or below the release temperature for 2 hours, the ceiling SHALL rise by one opening. If the closed position (crack point − 1) does not cool the TRV, because it is 1 K above the limit or still at the limit one settle time later, the valve SHALL go to 0 %; in the second case the ceiling goes one below the closed position, and when the first case happens twice in a row the ceiling drops by one, also below the crack point. The ceiling SHALL survive a restart and be cleared by a new crack point or limit.
 
 #### Scenario: Limit reached while heating
 - **GIVEN** limit 35 °C, crack point 21 and opening 23
@@ -46,6 +46,11 @@ The valve SHALL close while the temperature heads for the limit by 0.02 K a minu
 #### Scenario: Heading past the limit
 - **GIVEN** limit 35 °C, opening 23, and a temperature that rises 0.5 K every 15 minutes
 - **WHEN** it reaches 34.5 °C
+- **THEN** the opening becomes 22 before the limit is reached, and the valve does not close
+
+#### Scenario: Heading far past the limit
+- **GIVEN** limit 35 °C, opening 23, and a temperature that rises 1.2 K in 10 minutes
+- **WHEN** it reaches 33.9 °C
 - **THEN** the valve closes before the limit is reached, and at 33 °C it opens straight to 22
 
 #### Scenario: Still climbing

@@ -1,5 +1,7 @@
 """Per-TRV behaviour inside a room (specs: valve-command-mapping, trv-setup, crack-point-learning)."""
 
+from dataclasses import replace
+
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import async_capture_events, async_mock_service
@@ -475,3 +477,26 @@ async def test_eco_after_calibration_never_heats_more(hass: HomeAssistant):
     c._start_calibration(auto=True)
     c._finish_calibration(CalibrationOutcome(RESULT_NO_FLOW))
     assert room.preset == "comfort"  # nothing found: nothing changes
+
+
+async def test_cold_trv_above_its_crack_point_raises_it_only_while_another_is_hot(hass: HomeAssistant, freezer):
+    """Scenarios: Cold two openings above the crack point; Heating off."""
+    first = await setup_room(hass, (A,), room=20.0, onboard=20.5)
+    second = await setup_room(hass, (B,), room=20.0, name="Bedroom", onboard=20.5)
+    follow_writes(hass)
+    cold = trv_of(first)
+    cold.learner.settings = replace(cold.learner.settings, resting_override_k=0.5)
+    fix_demand(first, 100)
+    await hass.async_block_till_done()
+    assert cold.applied > cold.learner.crack == 21
+
+    await tick(hass, freezer, 70)
+    assert cold.learner.dead_count == 0  # everything is cold: the heating may be off
+
+    set_onboard(hass, 25.0, trv=B)
+    await tick(hass, freezer, 60)
+    assert trv_of(second, B).reading.raw == 25.0
+    assert cold.learner.dead_count == 1
+    await tick(hass, freezer, 125)
+    assert cold.learner.crack == 22
+    assert cold.learner.history[-1]["cause"] == "no flow"

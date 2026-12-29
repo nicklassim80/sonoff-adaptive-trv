@@ -6,6 +6,8 @@ demand = clamp(Kp*e + I + Ko*(target - outdoor), 0, 100), with e = target - room
   last value until the room leaves the band or the target changes. The outdoor part still
   follows the outdoor temperature, so a cold front raises the demand before the room cools. The cycle that *enters* the
   band still computes a new demand, so a room arriving at target from far below stops heating.
+- Sun: `sun` % is taken off ahead of sunny hours (core/sun.py). Meanwhile I does not grow, or it would
+  make up for the missing heat and warm the room too much when the sun comes.
 - Conditional integration: I only integrates while the unclamped output is inside 0..100, or
   when integrating would move it back inside. No integration while frozen (preheat, calibration,
   fallback).
@@ -34,6 +36,7 @@ class Regulator:
     in_band: bool = False
     p_part: float = 0.0
     o_part: float = 0.0
+    sun_part: float = 0.0  # what the sun really takes off the demand
     held: bool = False
 
     def update(
@@ -44,6 +47,7 @@ class Regulator:
         outdoor: float | None,
         settings: RegulationSettings,
         freeze: bool = False,
+        sun: float = 0.0,
     ) -> float:
         """Compute this cycle's demand (0..100)."""
         dt_h = 0.0 if self.last_at is None else max(0.0, (now - self.last_at) / 3600.0)
@@ -58,8 +62,7 @@ class Regulator:
                 self.held = True
                 base = self.p_part + self.integral  # held P and I
                 self.o_part = o_new
-                self.demand = max(0.0, min(100.0, base + self.o_part))
-                return self.demand
+                return self._finish(base + self.o_part, sun)
             self.in_band = True
         else:
             self.in_band = False
@@ -68,14 +71,19 @@ class Regulator:
         self.p_part = settings.kp * e
         self.o_part = o_new
         unclamped = self.p_part + self.integral + self.o_part
-        if not freeze and dt_h > 0 and not self.in_band:
-            step = settings.ki * e * dt_h
+        step = settings.ki * e * dt_h
+        if not freeze and dt_h > 0 and not self.in_band and not (sun > 0 and step > 0):
             inside = 0.0 < unclamped < 100.0
             unwinding = (unclamped >= 100.0 and step < 0) or (unclamped <= 0.0 and step > 0)
             if inside or unwinding:
                 self.integral = max(-100.0, min(100.0, self.integral + step))
                 unclamped = self.p_part + self.integral + self.o_part
-        self.demand = max(0.0, min(100.0, unclamped))
+        return self._finish(unclamped, sun)
+
+    def _finish(self, unclamped: float, sun: float) -> float:
+        without = max(0.0, min(100.0, unclamped))
+        self.demand = max(0.0, min(100.0, unclamped - sun))
+        self.sun_part = without - self.demand
         return self.demand
 
     def hold(self, now: float, demand: float) -> None:
@@ -89,6 +97,7 @@ class Regulator:
             "p": round(self.p_part, 1),
             "i": round(self.integral, 1),
             "outdoor": round(self.o_part, 1),
+            "sun": round(-self.sun_part, 1) + 0.0,
             "held": self.held,
         }
 

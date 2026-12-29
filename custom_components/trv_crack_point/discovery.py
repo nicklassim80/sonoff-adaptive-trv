@@ -14,6 +14,8 @@ CLOSING_KEYS = ("valve_closing_degree", "closing_degree")
 CALIBRATION_KEYS = ("local_temperature_calibration",)
 SENSOR_SELECT_KEYS = ("temperature_sensor_select",)
 OPEN_WINDOW_KEYS = ("open_window",)
+CHILD_LOCK_KEYS = ("child_lock",)
+WEEKLY_PLAN_KEYS = ("weekly_schedule",)
 
 
 @dataclass
@@ -23,6 +25,8 @@ class Discovery:
     calibration: str | None = None
     sensor_select: str | None = None
     open_window: str | None = None  # switch of the TRV's own window detection
+    child_lock: str | None = None
+    weekly_plan: list[str] = field(default_factory=list)  # one text per day
     disabled: list[str] = field(default_factory=list)
 
     def entities(self) -> dict[str, str | None]:
@@ -57,6 +61,28 @@ def entity_name(hass: HomeAssistant, entity_id: str) -> str:
     return entry.name or entry.original_name or device_name or entity_id
 
 
+def device_of(hass: HomeAssistant, entity_id: str | None) -> str | None:
+    entry = er.async_get(hass).async_get(entity_id) if entity_id else None
+    return entry.device_id if entry is not None else None
+
+
+def last_heard(hass: HomeAssistant, entity_id: str) -> float | None:
+    """When the sensor's device last reported anything; None when that can't be told (a helper has no device).
+
+    An unchanged temperature may not count as a report, so its humidity, battery and the like count too.
+    """
+    registry = er.async_get(hass)
+    entry = registry.async_get(entity_id)
+    if entry is None or entry.device_id is None:
+        return None
+    states = (
+        hass.states.get(e.entity_id)
+        for e in er.async_entries_for_device(registry, entry.device_id)
+        if e.domain in ("sensor", "binary_sensor")
+    )
+    return max((s.last_reported_timestamp for s in states if s is not None and s.state != "unavailable"), default=None)
+
+
 def discover(hass: HomeAssistant, trv_entity_id: str) -> Discovery:
     registry = er.async_get(hass)
     result = Discovery()
@@ -74,6 +100,10 @@ def discover(hass: HomeAssistant, trv_entity_id: str) -> Discovery:
             result.sensor_select = entry.entity_id
         elif entry.domain == "switch" and _matches(entry, OPEN_WINDOW_KEYS):
             result.open_window = entry.entity_id
+        elif entry.domain == "switch" and _matches(entry, CHILD_LOCK_KEYS):
+            result.child_lock = entry.entity_id
+        elif entry.domain == "text" and _matches(entry, WEEKLY_PLAN_KEYS):
+            result.weekly_plan.append(entry.entity_id)
         else:
             continue
         if entry.disabled_by is not None:

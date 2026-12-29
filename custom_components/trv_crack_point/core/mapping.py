@@ -59,9 +59,13 @@ def apply_cap(mapped: int, cap: int | None) -> int:
     return min(mapped, cap)
 
 
-def pair_reported(intended: int, opening: float | None, closing: float | None) -> bool:
+def as_pair(intended: int | tuple[int, int]) -> tuple[int, int]:
+    return intended if isinstance(intended, tuple) else valve_pair(intended)
+
+
+def pair_reported(intended: int | tuple[int, int], opening: float | None, closing: float | None) -> bool:
     """Whether the TRV reports the pair for `intended` (an unknown closing degree is accepted)."""
-    want_open, want_close = valve_pair(intended)
+    want_open, want_close = as_pair(intended)
     return opening is not None and round(opening) == want_open and (closing is None or round(closing) == want_close)
 
 
@@ -81,24 +85,24 @@ class WriteGate:
     """
 
     retry_interval_s: float = 300.0
-    last_written: int | None = None
+    last_written: tuple[int, int] | None = None
     last_write_at: float | None = None
 
     def should_write(
         self,
-        intended: int,
+        intended: int | tuple[int, int],
         reported_opening: float | None,
         reported_closing: float | None,
         now: float,
     ) -> bool:
         if pair_reported(intended, reported_opening, reported_closing):
             return False
-        if self.last_written == intended and self.last_write_at is not None:
+        if self.last_written == as_pair(intended) and self.last_write_at is not None:
             return now - self.last_write_at >= self.retry_interval_s
         return True
 
-    def mark_written(self, intended: int, now: float) -> None:
-        self.last_written = intended
+    def mark_written(self, intended: int | tuple[int, int], now: float) -> None:
+        self.last_written = as_pair(intended)
         self.last_write_at = now
 
     def reset(self) -> None:
@@ -116,6 +120,7 @@ CAUSE_EXERCISE = "exercise"
 CAUSE_PREHEAT = "preheat"
 CAUSE_SETTING = "mode, preset or target"
 CAUSE_WINDOW = "open window"
+CAUSE_BOOST = "boost"
 MOVE_CAUSES = (
     CAUSE_REGULATION,
     CAUSE_LIMIT,
@@ -124,6 +129,7 @@ MOVE_CAUSES = (
     CAUSE_PREHEAT,
     CAUSE_SETTING,
     CAUSE_WINDOW,
+    CAUSE_BOOST,
 )
 
 

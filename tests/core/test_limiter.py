@@ -30,14 +30,31 @@ def test_trend_from_coarse_reports():
     assert t.ahead(5500, 1800) == 30.5  # falling: no more than the last report
 
 
-def test_closes_before_the_limit_when_heading_past_it():
+def test_one_opening_lower_before_the_limit_when_heading_just_past_it():
     lim = Limiter()
     for now, raw in ((0, 32.0), (900, 32.5), (1800, 33.0), (2700, 33.5), (3600, 34.0)):
         assert step(lim, now, raw) == 23
-    assert step(lim, 4500, 34.5) == 20  # 0.5 K per 15 min: about 35 °C in 25 min
-    assert lim.too_hot == 23 and lim.ceiling == 22
-    assert step(lim, 5400, 34.9) == 20 and lim.ceiling == 22  # heat on its way
+    assert step(lim, 4500, 34.5) == 22  # 0.5 K per 15 min: about 35 °C in 25 min
+    assert lim.too_hot == 23 and lim.ceiling == 22 and not lim.braking
+    assert step(lim, 5400, 34.9) == 22 and lim.ceiling == 22  # heat on its way
+
+
+def test_closes_before_the_limit_when_heading_far_past_it():
+    lim = Limiter()
+    for now, raw in ((0, 32.0), (600, 32.7)):
+        assert step(lim, now, raw) == 23
+    assert step(lim, 1200, 33.9) == 20 and lim.ceiling == 22  # 1.2 K per 10 min: about 37 °C in 25 min
     assert step(lim, 9000, 33.0) == 22
+
+
+def test_dining_room_goes_from_26_to_25():
+    """Measured 29 December 2026: 27.0 °C, up 0.5 K in 13 min, limit 28 °C. It closed to 24 % before."""
+    lim, band = Limiter(ceiling=26, crack=25, limit=28.0, opening=24, since=-2900.0), Band(25)
+    reports = {0: 26.0, 2023: 26.5, 2776: 27.0}
+    for now in sorted({*range(0, 4500, 60), *reports}):
+        raw = reports[max(t for t in reports if t <= now)]
+        opening = step(lim, now, raw, mapped=27, band=band, limit=28.0)
+        assert opening == (26 if now <= 2776 else 25)
 
 
 def test_stays_closed_while_still_rising():

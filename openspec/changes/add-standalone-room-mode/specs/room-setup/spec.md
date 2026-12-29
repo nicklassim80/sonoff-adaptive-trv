@@ -134,11 +134,16 @@ A room SHALL expose a thermostat (climate) entity, a demand sensor (0–100 %), 
 - **THEN** there is one room device with seven entities and two TRV devices with eight entities each
 
 ### Requirement: Status page
-The integration SHALL add a view-only status page to the sidebar for every user while at least one room exists. By room it MUST show for each TRV: the valve opening, the crack point and band, the onboard temperature when the valve last moved and now, a 4-hour temperature curve, the battery and the status. It SHALL also list the latest log lines. It MUST be usable on a phone, follow the Home Assistant theme, and cost nothing while closed.
+The integration SHALL add a status page to the sidebar for every user while at least one room exists. By room it MUST show for each TRV: the valve opening, the crack point and band, the onboard temperature when the valve last moved and now, its onboard limit, a curve of the temperature with the valve opening as numbered steps, the battery, the valve's moves and the status. For each room it MUST show a curve of the room sensor, what the demand is made of, and the next preheat. The curves cover 4, 12 or 24 hours, chosen on the page. It SHALL also list the latest log lines. It MUST be usable on a phone, follow the Home Assistant theme, and cost nothing while closed.
 
 #### Scenario: Calibration running
 - **GIVEN** a TRV at 19 % that started this step at 18.8 °C and now reads 19.8 °C
 - **THEN** the page shows "18.8 → 19.8 °C", that 19 % is being tested, and when the next step starts
+
+#### Scenario: Changing a value
+- **WHEN** the user chooses the onboard limit, crack point, valve range or target on the page
+- **THEN** Home Assistant's own dialog for that value opens; the page itself has no fields for them
+- **AND** administrators have links to the devices of the room and the TRV, and to the settings
 
 #### Scenario: TRV needs attention
 - **WHEN** a TRV does not respond, has a low battery, uses an external sensor or no flow was found
@@ -152,7 +157,7 @@ The integration SHALL add a view-only status page to the sidebar for every user 
 After a room entry is created, the integration SHALL tell the user:
 - which entity is the room thermostat;
 - to keep each TRV on its internal temperature sensor with calibration 0 in Zigbee2MQTT;
-- that the TRVs' own setpoints will be taken over;
+- that the TRVs run in auto with their weekly plans overwritten, and what manual and OF on a TRV do;
 - to point any scheduler at the room thermostat.
 
 #### Scenario: Completion dialog

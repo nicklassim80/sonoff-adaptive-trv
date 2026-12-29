@@ -208,7 +208,7 @@ async def test_global_settings_once(hass: HomeAssistant):
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     assert result["type"] == "menu" and result["menu_options"] == ["global_settings", "room"]
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "global_settings"})
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"outdoor_sensor": OUTDOOR, "window": {}, "preheat": {}, "exercise": {}})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"outdoor_sensor": OUTDOOR, "window": {}, "sun": {}, "preheat": {}, "boost": {}, "exercise": {}})
     assert result["type"] == "create_entry"
     assert result["options"] == {"outdoor_sensor": OUTDOOR, "frost_temperature": 7.0, "onboard_limit": 30.0, **PRESET_DEFAULTS, **GLOBAL_DEFAULTS}
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
@@ -237,7 +237,7 @@ async def test_room_uses_global_outdoor_or_not(hass: HomeAssistant, freezer):
     glob = next(e for e in hass.config_entries.async_entries(DOMAIN) if e.data.get("kind") == "global")
     result = await hass.config_entries.options.async_init(glob.entry_id)
     assert result["step_id"] == "global_settings"
-    await hass.config_entries.options.async_configure(result["flow_id"], {"outdoor_sensor": "sensor.garden", "window": {"window_detection": True, "window_pause": 45}, "preheat": {"max_anticipation": 480}, "exercise": {"daily_exercise": False}})
+    await hass.config_entries.options.async_configure(result["flow_id"], {"outdoor_sensor": "sensor.garden", "window": {"window_detection": True, "window_pause": 45}, "sun": {}, "preheat": {"max_anticipation": 480}, "boost": {"boost_minutes": 45}, "exercise": {"daily_exercise": False}})
     await hass.async_block_till_done()
     assert living.runtime_data.outdoor == -3.0
     assert living.runtime_data.outdoor_entity == "sensor.garden" != OUTDOOR

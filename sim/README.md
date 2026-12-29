@@ -77,7 +77,8 @@ week at 2 °C. Same assumed physics as above, so the numbers show behaviour, not
 ```powershell
 .venv\Scripts\python sim\room_sim.py          # defaults, plot in sim/out/room_defaults.png
 .venv\Scripts\python sim\room_sim.py --ranges    # valves that need 2, 6 and 12 %
-.venv\Scripts\python sim\room_sim.py --forecast  # with a 0, 2 and 6 h forecast
+.venv\Scripts\python sim\room_sim.py --forecast  # with a 0, 2, 3 and 6 h forecast
+.venv\Scripts\python sim\room_sim.py --sun       # sunny days with and without less heat before the sun
 .venv\Scripts\python sim\room_sim.py --tune   # grid over Kp, Ki, Ko and the default slope
 ```
 
@@ -145,3 +146,17 @@ Not done yet. It needs the real hardware:
 - Read one HACS Scheduler `switch.schedule_*` entity's attributes and services, and confirm
   `next_trigger`, `actions` (and `next_slot`) and the `scheduler.run_action` service exist as
   `custom_components/trv_crack_point/schedulers.py` assumes.
+
+## Less heat before the sun (2026-12-29)
+
+`--sun`: every second day clear from 09 to 16. Full sun warms the sunny room by 0.02 K a minute (an assumption). Sunny days from day 7:
+
+| Room | Function | Mean daily peak | Above 21.5 °C a day | Coldest 07–22 |
+| --- | --- | --- | --- | --- |
+| Sunny room | off | 24.6 °C | 11.3 h | 20.3 °C |
+| Sunny room | on | 23.6 °C | 8.3 h | 20.3 °C |
+| Without sun | off | 21.5 °C | 0.9 h | 20.4 °C |
+| Without sun | on | 21.6 °C | 1.6 h | 20.0 °C |
+
+A forecast sun that never comes gives the same as the room without sun. A 3-hour temperature forecast was no better than 2 hours:
+8 of 21 preheats within ±10 min against 14 in calm weather, and 47 of 105 against 52 with fronts.

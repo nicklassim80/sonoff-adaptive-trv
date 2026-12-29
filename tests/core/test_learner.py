@@ -43,13 +43,14 @@ class Driver:
         room: float = 20.0,
         target: float = 21.0,
         gate_ok: bool = True,
+        heat_on: bool = True,
         offset: float = 0.0,
         closed: int | None = None,
     ):
         closed = self.l.crack - 1 if closed is None else closed
         for i in range(minutes + 1):
             raw = temp(i) if callable(temp) else temp
-            s = Sample(self.t, applied, closed, raw, offset, room, target, gate_ok)
+            s = Sample(self.t, applied, closed, raw, offset, room, target, gate_ok, heat_on=heat_on)
             self.events.extend(self.l.observe(s))
             if i < minutes:
                 self.t += MIN
@@ -79,7 +80,7 @@ def test_flow_detected():
 def test_inconclusive_hold():
     d = Driver(L0(21))
     d.run(10, 20, 23.0, room=22.5)
-    d.run(30, 21, ramp(24.0, 0.5 / 30), room=22.5)
+    d.run(60, 21, ramp(24.0, 0.5 / 60), room=22.5)
     assert d.verdicts()[-1] == INCONCLUSIVE
     assert d.l.dead_count == 0 and d.l.leak_count == 0
 
@@ -131,7 +132,7 @@ def leak_period(d: Driver, crack: int):
 
 def dead_period(d: Driver, crack: int):
     d.run(10, crack - 1, 22.0, room=20.4)
-    d.run(31, crack, 22.0, room=20.4, target=21.0)
+    d.run(61, crack, 22.0, room=20.4, target=21.0)
 
 
 def test_three_leaks_lower_crack():
@@ -161,7 +162,7 @@ def test_three_dead_band_raise_crack():
 def test_room_warm_no_dead_band_evidence():
     d = Driver(L0(21))
     d.run(10, 20, 22.0, room=21.3)
-    d.run(31, 21, 22.0, room=21.3, target=21.0)
+    d.run(61, 21, 22.0, room=21.3, target=21.0)
     assert d.verdicts()[-1] == NO_FLOW
     assert d.l.dead_count == 0
 
@@ -291,9 +292,92 @@ def test_long_closed_period_judged_repeatedly():
 def test_room_at_target_within_tolerance_counts():
     d = Driver(L0(21))
     d.run(10, 20, 22.0, room=21.1)
-    d.run(31, 21, 22.0, room=21.1, target=21.0)
+    d.run(61, 21, 22.0, room=21.1, target=21.0)
     assert d.l.dead_count == 1
 
+
+
+# ---- No heat above the crack point
+
+
+def test_slow_radiator_is_not_judged_after_30_minutes():
+    """Measured 29 December 2026 (TV room left): the first rise came 34 min after the valve opened."""
+    d = Driver(L0(21))
+    d.run(10, 20, 21.0)
+    d.run(45, 21, lambda i: 21.0 if i < 34 else 21.0 + 0.1 * (i - 33))
+    assert d.verdicts() == [FLOW]
+
+
+def test_cold_above_the_crack_point_raises_it():
+    """Measured the same day (TV room right): 6 h at 22 % with crack point 20, and no heat."""
+    d = Driver(L0(20))
+    d.run(150, 22, 20.2, room=20.0, target=19.0)  # a room above its target doesn't matter here
+    assert d.l.dead_count == 2 and d.l.crack == 20
+    d.run(60, 22, 20.2, room=20.0, target=19.0)
+    assert d.l.crack == 21 and d.changes()[-1]["cause"] == CAUSE_NO_FLOW
+
+
+def test_one_step_a_day_when_still_cold():
+    d = Driver(L0(20))
+    d.run(20 * 60, 23, 20.2)
+    assert d.l.crack == 21
+
+
+def test_steady_heat_is_not_cold():
+    d = Driver(L0(12))
+    d.run(420, 14, 24.5, room=19.4)
+    assert d.l.dead_count == 0
+    d = Driver(Learner(12, settings=LearnerSettings(resting_override_k=5.0)))  # it always heats, so it rests high
+    d.run(420, 14, 24.5, room=19.4)
+    assert d.l.dead_count == 0
+
+
+def test_no_evidence_when_the_heating_may_be_off():
+    d = Driver(L0(20))
+    d.run(600, 22, 20.2, heat_on=False)
+    assert d.l.dead_count == 0
+
+
+def test_warming_up_is_not_cold():
+    d = Driver(L0(20))
+    d.run(180, 22, ramp(18.0, 0.4 / 60), room=20.0)
+    assert d.l.dead_count == 0
+
+
+def test_heat_at_that_opening_takes_the_evidence_back():
+    d = Driver(L0(20))
+    d.run(125, 22, 20.2)
+    assert d.l.dead_count == 2 and d.l.dead_at == 22
+    d.run(61, 23, 24.0)  # heat further open agrees with it
+    assert d.l.dead_count == 2
+    d.run(61, 22, 24.0)
+    assert d.l.dead_count == 0
+
+
+def test_a_clear_rise_takes_the_evidence_back():
+    """Measured the same day (bedroom): cold for an hour after airing, then 1.5 K up in the next."""
+    d = Driver(L0(9))
+    d.run(65, 11, 18.0, room=18.0)
+    assert d.l.dead_count == 1
+    d.run(60, 11, ramp(18.0, 1.5 / 60), room=18.0)
+    assert d.l.dead_count == 0
+
+
+def test_pause_or_missing_samples_start_the_watch_over():
+    d = Driver(L0(20))
+    d.run(50, 22, 20.2)
+    d.run(5, 22, 20.2, gate_ok=False)
+    d.run(50, 22, 20.2)
+    d.t += HOUR
+    d.run(50, 22, 20.2)
+    assert d.l.dead_count == 0
+
+
+def test_no_heat_evidence_survives_a_restart():
+    d = Driver(L0(20))
+    d.run(61, 22, 20.2)
+    again = Learner.from_dict(d.l.to_dict(), ZERO_REST)
+    assert (again.dead_count, again.dead_at) == (1, 22)
 
 
 # ---- Resting difference per TRV

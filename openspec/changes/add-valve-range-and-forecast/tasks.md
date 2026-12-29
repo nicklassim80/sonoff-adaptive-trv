@@ -12,3 +12,9 @@
 - [x] 2.1 Per-TRV range in `trv.py` with the number and switch entities; verify HA tests
 - [x] 2.2 Weather entity in the global settings and forecast use in `room.py`; verify HA tests
 - [x] 2.3 Texts, README and TODO; verify translation tests and both test suites
+
+## 3. Sun
+
+- [x] 3.1 `core/sun.py` and the reduction in `core/regulation.py`; verify unit tests
+- [x] 3.2 Global section, forecast fetch and use in `room.py`, status page; verify HA tests
+- [x] 3.3 Simulate in `sim/room_sim.py --sun`; record in `sim/README.md`

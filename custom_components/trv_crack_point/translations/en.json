@@ -19,7 +19,7 @@
         },
         "data_description": {
           "room_sensor": "Regulation uses this sensor, not the TRVs' own.",
-          "use_outdoor": "Let this room react to the outdoor temperature, now and in 2 hours, and use it for preheating. It is chosen once, in the global settings."
+          "use_outdoor": "Let this room react to the outdoor temperature, now and in 3 hours, and use it for preheating. It is chosen once, in the global settings."
         }
       },
       "global_settings": {
@@ -27,7 +27,7 @@
         "description": "Settings shared by all rooms. Each room has its own basic and expert settings: open the gear next to the room on the integration's page.",
         "data": {
           "outdoor_sensor": "Outdoor temperature now",
-          "weather_entity": "Outdoor temperature in 2 hours",
+          "weather_entity": "Outdoor temperature in 3 hours",
           "comfort_temperature": "Comfort",
           "eco_temperature": "Eco",
           "away_temperature": "Away",
@@ -36,7 +36,7 @@
         },
         "data_description": {
           "outdoor_sensor": "A weather service or an outdoor temperature sensor. Valve exercise uses it too.",
-          "weather_entity": "A weather service with an hourly forecast (recommended), or a sensor that shows the temperature in 2 hours. Rooms heat and preheat by both: the temperature now and how it changes. Without it, only the temperature now counts.",
+          "weather_entity": "A weather service with an hourly forecast (recommended), or a sensor that shows the temperature in 3 hours. Rooms heat and preheat by both: the temperature now and how it changes. Without it, only the temperature now counts.",
           "comfort_temperature": "Target of preset comfort. A room can have its own in its basic settings.",
           "eco_temperature": "Target of preset eco. A room can have its own in its basic settings.",
           "away_temperature": "Target of preset away. A room can have its own in its basic settings.",
@@ -62,6 +62,22 @@
               "window_rise": "The pause ends early when the room is this much warmer than its coldest during the pause: the window is probably closed. 0 = always the whole pause."
             }
           },
+          "sun": {
+            "name": "Sun",
+            "description": "Heats less ahead of sunny hours, so the sun does not make rooms too warm. Applies to all rooms, also those without sun. Needs a weather service with an hourly forecast, chosen above.",
+            "data": {
+              "sun_lowering": "Heat less before the sun",
+              "sun_hours": "Start ahead of the sun by",
+              "sun_reduction": "Lower the heat demand by at most",
+              "sun_below": "A room may get colder than its target by"
+            },
+            "data_description": {
+              "sun_lowering": "Uses the forecast cloud cover and the height of the sun. An hour after the sun is out, only the room sensor counts.",
+              "sun_hours": "Radiators need 20 to 60 minutes to cool, heavy rooms longer.",
+              "sun_reduction": "Points taken off the demand for full sun from a clear sky. Partly cloudy takes off less.",
+              "sun_below": "Colder than this, the room heats normally, until it is halfway back to its target."
+            }
+          },
           "preheat": {
             "name": "Preheating",
             "description": "How rooms start early for a scheduled change. Each room has its own switch for preheating.",
@@ -82,6 +98,18 @@
               "max_anticipation": "A preheat starts at most this early.",
               "retention_days": "Older learned cycles are dropped.",
               "replan_delta": "A started preheat is withdrawn only when a new prediction starts this much later."
+            }
+          },
+          "boost": {
+            "name": "Boost",
+            "description": "Heats a room quickly for a while, then goes back to the preset or target from before. Start it with preset boost. The valves open 1 % above their usual range, and the maximum onboard temperature does not apply meanwhile.",
+            "data": {
+              "boost_minutes": "Boost for at most",
+              "boost_rise": "Stop after a rise of"
+            },
+            "data_description": {
+              "boost_minutes": "Radiators need 20 to 60 minutes to react, so much of the heat comes after a short boost.",
+              "boost_rise": "The boost also ends when the room is this much above its target, or above its temperature at the start if that was higher."
             }
           },
           "exercise": {
@@ -124,10 +152,11 @@
       "opening_disabled": "The valve opening degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
       "closing_disabled": "The valve closing degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
       "no_hourly_forecast": "This weather entity has no hourly forecast. Pick another one.",
-      "outdoor_now_missing": "Pick the temperature now too. A sensor for the temperature in 2 hours cannot replace it."
+      "outdoor_now_missing": "Pick the temperature now too. A sensor for the temperature in 3 hours cannot replace it.",
+      "sun_needs_weather": "Heating less before the sun needs a weather service with an hourly forecast here."
     },
     "create_entry": {
-      "created": "The room thermostat is **{thermostat}**.\n\n- In Zigbee2MQTT keep each TRV's temperature sensor on **internal** and its calibration at 0.\n- The TRVs' own setpoints are taken over: they show the room target, and turning a TRV's knob sets the room target.\n- Point any scheduler (HACS Scheduler or a schedule helper) at the room thermostat, then pick it in the room's basic settings."
+      "created": "The room thermostat is **{thermostat}**.\n\n- In Zigbee2MQTT keep each TRV's temperature sensor on **internal** and its calibration at 0.\n- The TRVs run in **auto** and show 7 °C there: that is right, the room thermostat controls the valve. Their own weekly plans are overwritten.\n- Press a TRV's button for **manual**: it then follows its own sensor and knob, also without Home Assistant, until you press it back to auto. Turned down to OF, it turns the whole room off.\n- Point any scheduler (HACS Scheduler or a schedule helper) at the room thermostat, then pick it in the room's basic settings."
     },
     "abort": {
       "already_configured": "Global settings already exist. Change them with Configure on the Global settings entry."
@@ -167,7 +196,7 @@
           "helper_on_preset": "Preset while a schedule helper is on.",
           "helper_off_preset": "Preset while a schedule helper is off.",
           "preheat_enabled": "Start heating early so scheduled temperatures are reached on time.",
-          "use_outdoor": "React to the outdoor temperature, now and in 2 hours, and use it for preheating. It is chosen in the global settings."
+          "use_outdoor": "React to the outdoor temperature, now and in 3 hours, and use it for preheating. It is chosen in the global settings."
         }
       },
       "expert": {
@@ -310,7 +339,7 @@
         "description": "Settings shared by all rooms. Each room has its own basic and expert settings: open the gear next to the room on the integration's page.",
         "data": {
           "outdoor_sensor": "Outdoor temperature now",
-          "weather_entity": "Outdoor temperature in 2 hours",
+          "weather_entity": "Outdoor temperature in 3 hours",
           "comfort_temperature": "Comfort",
           "eco_temperature": "Eco",
           "away_temperature": "Away",
@@ -319,7 +348,7 @@
         },
         "data_description": {
           "outdoor_sensor": "A weather service or an outdoor temperature sensor. Valve exercise uses it too.",
-          "weather_entity": "A weather service with an hourly forecast (recommended), or a sensor that shows the temperature in 2 hours. Rooms heat and preheat by both: the temperature now and how it changes. Without it, only the temperature now counts.",
+          "weather_entity": "A weather service with an hourly forecast (recommended), or a sensor that shows the temperature in 3 hours. Rooms heat and preheat by both: the temperature now and how it changes. Without it, only the temperature now counts.",
           "comfort_temperature": "Target of preset comfort. A room can have its own in its basic settings.",
           "eco_temperature": "Target of preset eco. A room can have its own in its basic settings.",
           "away_temperature": "Target of preset away. A room can have its own in its basic settings.",
@@ -345,6 +374,22 @@
               "window_rise": "The pause ends early when the room is this much warmer than its coldest during the pause: the window is probably closed. 0 = always the whole pause."
             }
           },
+          "sun": {
+            "name": "Sun",
+            "description": "Heats less ahead of sunny hours, so the sun does not make rooms too warm. Applies to all rooms, also those without sun. Needs a weather service with an hourly forecast, chosen above.",
+            "data": {
+              "sun_lowering": "Heat less before the sun",
+              "sun_hours": "Start ahead of the sun by",
+              "sun_reduction": "Lower the heat demand by at most",
+              "sun_below": "A room may get colder than its target by"
+            },
+            "data_description": {
+              "sun_lowering": "Uses the forecast cloud cover and the height of the sun. An hour after the sun is out, only the room sensor counts.",
+              "sun_hours": "Radiators need 20 to 60 minutes to cool, heavy rooms longer.",
+              "sun_reduction": "Points taken off the demand for full sun from a clear sky. Partly cloudy takes off less.",
+              "sun_below": "Colder than this, the room heats normally, until it is halfway back to its target."
+            }
+          },
           "preheat": {
             "name": "Preheating",
             "description": "How rooms start early for a scheduled change. Each room has its own switch for preheating.",
@@ -365,6 +410,18 @@
               "max_anticipation": "A preheat starts at most this early.",
               "retention_days": "Older learned cycles are dropped.",
               "replan_delta": "A started preheat is withdrawn only when a new prediction starts this much later."
+            }
+          },
+          "boost": {
+            "name": "Boost",
+            "description": "Heats a room quickly for a while, then goes back to the preset or target from before. Start it with preset boost. The valves open 1 % above their usual range, and the maximum onboard temperature does not apply meanwhile.",
+            "data": {
+              "boost_minutes": "Boost for at most",
+              "boost_rise": "Stop after a rise of"
+            },
+            "data_description": {
+              "boost_minutes": "Radiators need 20 to 60 minutes to react, so much of the heat comes after a short boost.",
+              "boost_rise": "The boost also ends when the room is this much above its target, or above its temperature at the start if that was higher."
             }
           },
           "exercise": {
@@ -391,7 +448,8 @@
       "opening_disabled": "The valve opening degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
       "closing_disabled": "The valve closing degree entity {entity} of {trv} is disabled. Enable it in Home Assistant (and Zigbee2MQTT) first.",
       "no_hourly_forecast": "This weather entity has no hourly forecast. Pick another one.",
-      "outdoor_now_missing": "Pick the temperature now too. A sensor for the temperature in 2 hours cannot replace it."
+      "outdoor_now_missing": "Pick the temperature now too. A sensor for the temperature in 3 hours cannot replace it.",
+      "sun_needs_weather": "Heating less before the sun needs a weather service with an hourly forecast here."
     },
     "abort": {
       "no_trvs": "This room has no TRVs."
@@ -404,6 +462,20 @@
         "eco": "Eco",
         "away": "Away"
       }
+    }
+  },
+  "exceptions": {
+    "boost_off": {
+      "message": "The thermostat is off. Switch it on before a boost."
+    },
+    "boost_calibrating": {
+      "message": "A TRV in this room is calibrating, and extra heat would spoil the measurement. Boost when it is done."
+    },
+    "boost_away": {
+      "message": "The home is away. End away before a boost."
+    },
+    "return_passed": {
+      "message": "The return time has already passed. Choose a later one."
     }
   },
   "entity": {
@@ -420,6 +492,7 @@
               "comfort": "Comfort",
               "eco": "Eco",
               "away": "Away",
+              "boost": "Boost",
               "none": "None"
             }
           }
@@ -478,8 +551,17 @@
       "preheating": {
         "name": "Preheating"
       },
+      "child_lock": {
+        "name": "Child lock"
+      },
       "auto_range": {
         "name": "Automatic valve range"
+      },
+      "schedule": {
+        "name": "Schedule"
+      },
+      "away": {
+        "name": "Away"
       }
     },
     "button": {
@@ -488,6 +570,11 @@
       },
       "recalibrate_valve": {
         "name": "Recalibrate valve"
+      }
+    },
+    "datetime": {
+      "return_time": {
+        "name": "Return time"
       }
     }
   },
@@ -506,7 +593,7 @@
     },
     "room_sensor": {
       "title": "Room sensor of {name} unavailable",
-      "description": "{sensor} has not reported for 30 minutes. The room heats at the fallback demand and learning is paused until it is back."
+      "description": "{sensor} has been unavailable for 30 minutes, or silent for 6 hours; its battery may be empty. The room heats at the fallback demand and learning is paused until it is back."
     },
     "vtherm_mode_removed": {
       "title": "{name}: Versatile Thermostat mode removed",

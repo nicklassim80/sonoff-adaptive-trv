@@ -1,4 +1,4 @@
-"""The status page in the sidebar: every TRV by room. View only.
+"""The status page in the sidebar: every TRV by room, away for the whole home, and the rooms' schedules.
 
 The page asks for `status` every few seconds while it is open; nothing runs when nobody looks at it."""
 
@@ -9,12 +9,18 @@ from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
+from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, ISSUE_NO_FLOW, STATUS_BOUND
+from .const import CONF_ROOM_SENSOR, DOMAIN, ISSUE_NO_FLOW, STATUS_BOUND
+from .core.week import checked_week
+from .discovery import device_of
+from .home import home_of
 from .room import RoomController
 from .trv import TrvController
 
@@ -29,7 +35,8 @@ LOW_BATTERY = 15
 
 @callback
 def register_command(hass: HomeAssistant) -> None:
-    websocket_api.async_register_command(hass, ws_status)
+    for command in (ws_status, ws_away, ws_schedule):
+        websocket_api.async_register_command(hass, command)
 
 
 async def add_panel(hass: HomeAssistant) -> None:
@@ -76,29 +83,110 @@ def ws_status(hass: HomeAssistant, connection: websocket_api.ActiveConnection, m
     connection.send_result(msg["id"], status(hass))
 
 
-def status(hass: HomeAssistant) -> dict[str, Any]:
-    rooms = [
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/away",
+        vol.Required("away"): bool,
+        vol.Optional("return_at"): vol.Any(None, vol.Coerce(float)),
+    }
+)
+@callback
+def ws_away(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Away on, with a return time or without, or off. For everyone who may control all the thermostats."""
+    for room in _rooms(hass):
+        if not connection.user.permissions.check_entity(room.climate_entity_id or "", POLICY_CONTROL):
+            raise Unauthorized
+    home = home_of(hass)
+    if not msg["away"]:
+        home.end("switched off")
+    else:
+        try:
+            home.start(msg.get("return_at"))
+        except ValueError as err:
+            connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+            return
+    connection.send_result(msg["id"], status(hass))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/schedule",
+        vol.Required("rooms"): [str],
+        vol.Optional("days"): list,
+        vol.Optional("on"): bool,
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_schedule(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Give rooms a week, or switch their schedule on or off."""
+    try:
+        days = checked_week(msg["days"]) if "days" in msg else None
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    for room in _rooms(hass):
+        if room.entry.entry_id in msg["rooms"]:
+            room.set_week(days, msg.get("on"))
+    connection.send_result(msg["id"], status(hass))
+
+
+def _rooms(hass: HomeAssistant) -> list[RoomController]:
+    return [
         entry.runtime_data
         for entry in hass.config_entries.async_loaded_entries(DOMAIN)
         if isinstance(entry.runtime_data, RoomController)
     ]
-    rooms.sort(key=lambda r: r.name.casefold())
+
+
+def status(hass: HomeAssistant) -> dict[str, Any]:
+    rooms = _rooms(hass)
+    rooms.sort(key=lambda r: r.entry.title.casefold())
     log = [
-        {"at": line["t"], "room": room.name, "source": line.get("source"), "message": line["message"]}
+        {"at": line["t"], "room": room.entry.title, "source": line.get("source"), "message": line["message"]}
         for room in rooms
         for line in room.roomlog.lines
         if line["kind"] == "event"
     ]
     log.sort(key=lambda line: line["at"], reverse=True)
-    return {"rooms": [_room(hass, room) for room in rooms], "log": log[:LOG_LINES]}
+    return {
+        "home": {**home_of(hass).as_dict(), "outdoor": _outdoor(rooms)},
+        "rooms": [_room(hass, room) for room in rooms],
+        "log": log[:LOG_LINES],
+    }
+
+
+def _outdoor(rooms: list[RoomController]) -> dict[str, Any] | None:
+    """Outdoor temperature now and later; the source is the same for every room."""
+    for room in rooms:
+        if room.outdoor_reading is not None:
+            later = room.outdoor_later(dt_util.utcnow().timestamp())
+            return {
+                "now": round(room.outdoor_reading, 1),
+                "hours": later[0] if later else None,
+                "later": round(later[1], 1) if later else None,
+            }
+    return None
 
 
 def _room(hass: HomeAssistant, room: RoomController) -> dict[str, Any]:
     trvs = sorted(room.trvs.values(), key=lambda t: t.name.casefold())
+    slope, slope_source = room.model.slope(room.room_temperature, room.outdoor, room.preheat_settings)
     return {
         "id": room.entry.entry_id,
-        "name": room.name,
+        "name": room.entry.title,
         "climate": room.climate_entity_id,
+        "device": device_of(hass, room.climate_entity_id),
+        "sensor": room.options[CONF_ROOM_SENSOR],
+        "parts": room.regulator.parts() if room.regulating else None,
+        "preheating_on": room.preheat_enabled,
+        "preheat_start": room.next_preheat_start,
+        "preheat_model": {
+            "slope": round(slope, 2),
+            "learned": slope_source != "default",
+            "dead": round(room.model.dead_min(room.preheat_settings)),
+            "cycles": len(room.model.used),
+        },
         "temperature": room.room_temperature,
         "target": room.target,
         "preset": room.preset,
@@ -106,6 +194,10 @@ def _room(hass: HomeAssistant, room: RoomController) -> dict[str, Any]:
         "demand": None if room.demand is None else round(room.demand),
         "window": room.window.open,
         "preheat": room.plan.active,
+        "sun": room.sun_lowering >= 1,
+        "boost_until": room.boost_until,
+        "week": {"on": room.week_on, "days": room.week, "from_ha": bool(room.ha_schedules)},
+        "next": None if room.next is None else {"at": room.next.at, "preset": room.next.preset, "target": room.next_target},
         "sensor_missing": room.room_temperature is None,
         "trvs": [_trv(hass, trv) for trv in trvs],
     }
@@ -113,7 +205,7 @@ def _room(hass: HomeAssistant, room: RoomController) -> dict[str, Any]:
 
 def _trv(hass: HomeAssistant, trv: TrvController) -> dict[str, Any]:
     registry = er.async_get(hass)
-    entity = lambda key: registry.async_get_entity_id("sensor", DOMAIN, f"{trv.key}_{key}")  # noqa: E731
+    entity = lambda key, domain="sensor": registry.async_get_entity_id(domain, DOMAIN, f"{trv.key}_{key}")  # noqa: E731
     cal = trv.calibration if trv.calibration is not None and trv.calibration.active else None
     before = cal.step_start_temp if cal is not None and cal.step_start_temp is not None else trv.moved_temp
     battery = _battery(hass, registry, trv.trv)
@@ -144,7 +236,15 @@ def _trv(hass: HomeAssistant, trv: TrvController) -> dict[str, Any]:
         "now": trv.reading.raw,
         "since": cal.step_start if cal is not None else trv.moved_at,
         "limit": trv.limit,
+        "limit_entity": entity("onboard_limit", "number"),
+        "crack_entity": entity("crack_point", "number"),
+        "range_entity": entity("valve_range", "number"),
+        "device": device_of(hass, entity("learning_status")),
+        "trv_device": device_of(hass, trv.trv),
+        "moves": trv.moves.summary(dt_util.now().date().isoformat()),
+        "last_stroke": trv.exercise.last_stroke_at,
         "status": trv.status,
+        "hand": trv.hand,
         "reason": trv.status_attributes()["reason"],
         "battery": battery,
         "problems": problems,

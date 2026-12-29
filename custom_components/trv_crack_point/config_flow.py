@@ -28,6 +28,7 @@ from .const import (
     CONF_PREHEAT_ON,
     CONF_ROOM_SENSOR,
     CONF_SCHEDULERS,
+    CONF_SUN_ON,
     CONF_TRV,
     CONF_TRVS,
     CONF_USE_OUTDOOR,
@@ -116,6 +117,10 @@ EXPERT_SELECTORS: dict[str, Any] = {
     "window_period": _num(2, 60, 1, "min"),
     "window_pause": _num(5, 240, 5, "min"),
     "window_rise": _num(0, 3, 0.1, "K"),
+    "sun_lowering": selector.BooleanSelector(),
+    "sun_hours": _num(1, 6, 1, "h"),
+    "sun_reduction": _num(5, 100, 5, "%"),
+    "sun_below": _num(0, 3, 0.5, "K"),
     "default_slope": _num(0.1, 10, 0.1, "°C/h"),
     "default_dead_time": _num(0, 120, 1, "min"),
     "preheat_margin": _num(0, 60, 1, "min"),
@@ -123,6 +128,8 @@ EXPERT_SELECTORS: dict[str, Any] = {
     "max_anticipation": _num(30, 720, 10, "min"),
     "retention_days": _num(3, 120, 1, "d"),
     "replan_delta": _num(5, 120, 1, "min"),
+    "boost_minutes": _num(5, 240, 5, "min"),
+    "boost_rise": _num(0.5, 5, 0.5, "K"),
     "exercise_time": selector.TimeSelector(),
     "exercise_outdoor_threshold": _num(-10, 25, 0.5, "°C"),
     "daily_exercise": selector.BooleanSelector(),
@@ -172,12 +179,20 @@ def _global_options(user_input: dict[str, Any]) -> dict[str, Any]:
 
 def _global_errors(hass: HomeAssistant, user_input: dict[str, Any]) -> dict[str, str]:
     ahead = user_input.get(CONF_WEATHER) or ""
-    if not ahead.startswith("weather."):
-        return {CONF_OUTDOOR_SENSOR: "outdoor_now_missing"} if ahead and not user_input.get(CONF_OUTDOOR_SENSOR) else {}
-    state = hass.states.get(ahead)
-    if state is not None and not state.attributes.get("supported_features", 0) & WeatherEntityFeature.FORECAST_HOURLY:
-        return {CONF_WEATHER: "no_hourly_forecast"}
+    now = user_input.get(CONF_OUTDOOR_SENSOR) or ""
+    if ahead.startswith("weather."):
+        return {CONF_WEATHER: "no_hourly_forecast"} if _not_hourly(hass, ahead) else {}
+    if ahead and not now:
+        return {CONF_OUTDOOR_SENSOR: "outdoor_now_missing"}
+    if (user_input.get("sun") or {}).get(CONF_SUN_ON) and (not now.startswith("weather.") or _not_hourly(hass, now)):
+        return {CONF_WEATHER: "sun_needs_weather"}
     return {}
+
+
+def _not_hourly(hass: HomeAssistant, weather: str) -> bool:
+    state = hass.states.get(weather)
+    features = 0 if state is None else state.attributes.get("supported_features", 0)
+    return state is not None and not features & WeatherEntityFeature.FORECAST_HOURLY
 
 
 class _TrvSteps:

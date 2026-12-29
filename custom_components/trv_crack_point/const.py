@@ -6,6 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "trv_crack_point"
 PLATFORMS: Final = ["binary_sensor", "climate", "number", "sensor", "switch", "button"]
+GLOBAL_PLATFORMS: Final = ["datetime", "switch"]  # of the global settings: away for the whole home
 CONFIG_VERSION: Final = 2
 CONFIG_MINOR_VERSION: Final = 2  # 2: a room stores only its own preset temperatures
 
@@ -76,6 +77,11 @@ CONF_WINDOW_DROP_K: Final = "window_drop"
 CONF_WINDOW_PERIOD_MIN: Final = "window_period"
 CONF_WINDOW_PAUSE_MIN: Final = "window_pause"
 CONF_WINDOW_RISE_K: Final = "window_rise"
+# Sun (global only)
+CONF_SUN_ON: Final = "sun_lowering"
+CONF_SUN_H: Final = "sun_hours"
+CONF_SUN_REDUCTION: Final = "sun_reduction"
+CONF_SUN_BELOW_K: Final = "sun_below"
 # Preheat
 CONF_DEFAULT_SLOPE: Final = "default_slope"
 CONF_DEFAULT_DEAD_MIN: Final = "default_dead_time"
@@ -84,6 +90,9 @@ CONF_MIN_ANT_MIN: Final = "min_anticipation"
 CONF_MAX_ANT_MIN: Final = "max_anticipation"
 CONF_RETENTION_D: Final = "retention_days"
 CONF_REPLAN_MIN: Final = "replan_delta"
+# Boost
+CONF_BOOST_MIN: Final = "boost_minutes"
+CONF_BOOST_RISE_K: Final = "boost_rise"
 # Exercise
 CONF_EXERCISE_TIME: Final = "exercise_time"
 CONF_EXERCISE_OUTDOOR_C: Final = "exercise_outdoor_threshold"
@@ -97,8 +106,11 @@ DEFAULT_FROST_C: Final = 7.0  # global setting
 PRESET_COMFORT: Final = "comfort"
 PRESET_ECO: Final = "eco"
 PRESET_AWAY: Final = "away"
+PRESET_BOOST: Final = "boost"  # temporary: goes back to what was before, so a schedule helper can't use it
 PRESET_NONE: Final = "none"
 PRESETS: Final = [PRESET_COMFORT, PRESET_ECO, PRESET_AWAY]
+BOOST_MAX_C: Final = 30.0  # highest target of the thermostat
+BOOST_EXTRA: Final = 1  # % a boosted valve opens above its band
 PRESET_KEYS: Final = {PRESET_COMFORT: CONF_COMFORT, PRESET_ECO: CONF_ECO, PRESET_AWAY: CONF_AWAY}
 
 # Preset temperatures: in the global settings, and optionally a room's own.
@@ -141,7 +153,7 @@ EXPERT_SECTIONS: Final[dict[str, dict]] = {
         CONF_KP: 35.0,
         CONF_KI: 10.0,
         CONF_KO: 1.0,
-        CONF_FORECAST_H: 2,
+        CONF_FORECAST_H: 3,
         CONF_FALLBACK_DEMAND: 30.0,
     },
     "writes": {
@@ -158,6 +170,12 @@ GLOBAL_SECTIONS: Final[dict[str, dict]] = {
         CONF_WINDOW_PAUSE_MIN: 30,
         CONF_WINDOW_RISE_K: 0.5,
     },
+    "sun": {
+        CONF_SUN_ON: False,
+        CONF_SUN_H: 3,
+        CONF_SUN_REDUCTION: 30.0,
+        CONF_SUN_BELOW_K: 1.0,
+    },
     "preheat": {
         CONF_DEFAULT_SLOPE: 1.0,
         CONF_DEFAULT_DEAD_MIN: 15,
@@ -166,6 +184,10 @@ GLOBAL_SECTIONS: Final[dict[str, dict]] = {
         CONF_MAX_ANT_MIN: 360,
         CONF_RETENTION_D: 30,
         CONF_REPLAN_MIN: 15,
+    },
+    "boost": {
+        CONF_BOOST_MIN: 30,
+        CONF_BOOST_RISE_K: 2.0,
     },
     "exercise": {
         CONF_EXERCISE_TIME: "09:00:00",
@@ -203,7 +225,10 @@ SAVE_ROUTINE_S: Final = 3600
 FORECAST_REFRESH_S: Final = 30 * 60
 FORECAST_RETRY_S: Final = 5 * 60
 ROOM_SENSOR_HOLD_S: Final = 30 * 60
-KNOB_DEBOUNCE_S: Final = 10.0
+ROOM_SENSOR_SILENT_S: Final = 6 * 3600  # battery sensors report at least every hour or so
+# A TRV in auto follows its own weekly plan. Kept this low, it never opens by itself; its frost protection stays.
+TRV_PLAN_C: Final = 7
+TRV_PLAN_RETRY_S: Final = 3600.0
 EXERCISE_STAGGER_S: Final = 120.0
 
 HEAT_SOURCE_ON_STATES: Final = {"on", "heat", "heating", "true", "running"}
