@@ -106,7 +106,7 @@ On the integration's page, open the room's gear (the room's device page links th
   demand, until it is 1 K above.
 - **Boost:** preset boost heats the room at 100 % demand for at most 30 minutes, or until it is 2 K above its target
   (or above its temperature at the start, if that was higher). Then the preset or target from before returns. Both values
-  are in the global settings. Each TRV opens at once to 1 % above the top of its own valve range, and its onboard limit still applies, but the
+  are in the global settings. Each TRV opens at once to 3 % above its crack point (or to the top of its valve range, if that is wider), and its onboard limit still applies, but the
   boost heats closer to it than normal heating does. So it uses a little more heat, and what the TRV learned about its limit is kept. Preset none stops a boost;
   any other preset or target, also from a schedule, ends it and applies instead. An open window pauses the
   heat while the time runs on. Boost can't start while the room is off or a TRV is calibrating.
@@ -225,16 +225,16 @@ The goal is a valve that sits still at the lowest opening that holds the room:
 
 Each TRV's learning status shows its valve moves today and yesterday, by cause.
 
-**Opening from above:** a valve that leaves its closed position first opens to the top of its range for 10 seconds and then goes down
-to its position. That loosens a sticky pin, at the cost of one more move. In a calibration, every step up first goes 2 % further.
+**Opening from above:** a valve that leaves its closed position first opens to the top of its range and then goes straight down
+to its position, 2 seconds later, the time the motor needs to get there. That loosens a sticky pin, at the cost of one more move. In a calibration, every step up first goes 2 % further.
 
 ## Valve exercise
 
 Against sticking, only when it is below 10 °C outside (global settings):
 
-- **On the 1st of the month at 09:00**, each TRV opens to 100 %, closes to 0 % and returns, one TRV
+- **On the 1st of the month at 09:00**, each TRV opens to 100 % and closes to 0 %, with 10 seconds for each, and returns, one TRV
   every 2 minutes. On a mild 1st, or without an outdoor reading, that month is skipped.
-- **Daily at 09:00**, each TRV moves to the top of its band for 10 seconds and back. It is skipped
+- **Daily at 09:00**, each TRV moves to the top of its band and straight back. It is skipped
   if the TRV was at the top in the last 24 hours. The monthly stroke counts as that day's move.
 
 A TRV that is busy or unavailable at 09:00 is exercised once it is free that day. A missed monthly
@@ -272,7 +272,7 @@ cycles learned.
 | Learning status (sensor) | Idle, observing, limiting, calibrating, paused or bound reached. Attributes: reason, evidence, last hold, history, calibration, valve moves, last full stroke and daily move. |
 | Learning (switch) | Turns crack point learning on or off. |
 | Automatic valve range (switch) | Widens the valve range when the radiator needs more. |
-| Calibrate crack point (button) | Starts a check around the crack point; press again to cancel. |
+| Calibrate crack point (button) | Closes the valve to cool the radiator, then checks around the crack point, also when the room is warm enough. Press again to cancel. |
 | Recalibrate valve (button) | Drives the valve 100 % → 0 % and back. |
 
 ### Where to see what it did

@@ -7,7 +7,7 @@ Keeps TRV valves from sticking in cold weather: a full stroke on the 1st of the 
 ## ADDED Requirements
 
 ### Requirement: Monthly full stroke
-On the 1st of every month at the exercise time (default 09:00), when it is below the outdoor threshold (default 10 °C), each TRV SHALL be opened to 100, held for the recalibration delay (10 s), closed to 0, then returned to its applied opening. TRVs MUST go one after another, at least 2 minutes apart. Above the threshold, or without an outdoor reading, that month's stroke MUST be skipped.
+On the 1st of every month at the exercise time (default 09:00), when it is below the outdoor threshold (default 10 °C), each TRV SHALL be opened to 100, held for the recalibration delay (10 s), closed to 0, held there just as long, then returned to its applied opening. TRVs MUST go one after another, at least 2 minutes apart. Above the threshold, or without an outdoor reading, that month's stroke MUST be skipped.
 
 #### Scenario: Mild 1st of the month
 - **WHEN** it is 12 °C outside at 09:00 on 1 April
@@ -19,12 +19,12 @@ On the 1st of every month at the exercise time (default 09:00), when it is below
 - **THEN** A receives 100, then 0, then its applied opening; B does the same 2 minutes later; and each stroke appears in the 4-hour log and the logbook
 
 ### Requirement: Daily move to the top of the band
-Once a day, only at the exercise time, when the outdoor temperature is below the outdoor threshold, each TRV SHALL be moved to the top of its control band (crack point + open span) once, held only for the recalibration delay (10 s), then moved back to the opening it had before. There MUST be at most one daily move per TRV per day. A TRV that was already at the top of its band in the last 24 hours MUST be skipped. Without an outdoor reading, the daily move MUST be skipped.
+Once a day, only at the exercise time, when the outdoor temperature is below the outdoor threshold, each TRV SHALL be moved to the top of its control band (crack point + open span) once and then straight back to the opening it had before, without a hold (see Valve opens from above). There MUST be at most one daily move per TRV per day. A TRV that was already at the top of its band in the last 24 hours MUST be skipped. Without an outdoor reading, the daily move MUST be skipped.
 
 #### Scenario: Cold day
 - **GIVEN** the outdoor temperature is 4 °C, and TRV A (crack point 21) has been at 21 or 22 for the last 24 hours and is at 21
 - **WHEN** it is 09:00
-- **THEN** A is set to 23, and 10 seconds later back to 21, and no other daily move is made that day
+- **THEN** A is set to 23 and, without a hold, back to 21, and no other daily move is made that day
 
 #### Scenario: Already exercised by heating
 - **GIVEN** TRV A was at 23 during this morning's preheat
@@ -40,12 +40,12 @@ Once a day, only at the exercise time, when the outdoor temperature is below the
 - **THEN** it counts as that day's daily move
 
 ### Requirement: Valve opens from above
-A valve that leaves its closed position SHALL first open to the top of its control band, stay there for the recalibration delay (default 10 seconds) and then go down to its position. In a calibration, the start opening and every step up MUST first open 2 % further in the same way. Nothing else is sent to the TRV meanwhile, and the move down goes to the opening wanted at that time. Steps within the band while the valve is open MUST go straight there.
+A valve that leaves its closed position SHALL first open to the top of its control band and then go straight down to its position. It MUST NOT be held at the top: the move down is sent 2 seconds after the move up, the time the motor needs to get there. In a calibration, the start opening and every step up MUST first open 2 % further in the same way. Nothing else is sent to the TRV meanwhile, and the move down goes to the opening wanted at that time. Steps within the band while the valve is open MUST go straight there.
 
 #### Scenario: Closed valve starts to heat
 - **GIVEN** crack point 19, valve range 2 and a valve closed at 18 %
 - **WHEN** the demand asks for 19 %
-- **THEN** the valve goes to 21 % and 10 seconds later to 19 %
+- **THEN** the valve goes to 21 % and, without a hold, down to 19 %
 
 #### Scenario: Step up in a calibration
 - **WHEN** a calibration goes from 19 to 20 %

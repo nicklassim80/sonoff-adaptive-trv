@@ -44,7 +44,7 @@ async def eco_room(hass: HomeAssistant, freezer, trvs=(A,), room: float = 20.0):
 
 
 async def test_full_time_then_back(hass: HomeAssistant, freezer):
-    """Scenario: Boost for its full time. Every valve goes 1 % above its own band at once."""
+    """Scenario: Boost for its full time. Every valve goes 3 % above its crack point at once."""
     entry, room, calls = await eco_room(hass, freezer, (A, B))
     integral = room.regulator.integral
     calls.clear()
@@ -61,6 +61,15 @@ async def test_full_time_then_back(hass: HomeAssistant, freezer):
     assert not room.boosting and room.preset == "eco" and room.target == 20.0
     assert room.demand < 100 and room.regulator.integral == pytest.approx(integral, abs=0.5)
     assert room.model.cycles == []
+
+
+@pytest.mark.parametrize(("valve_range", "opening"), [(1, 24), (2, 24), (3, 24), (6, 27)])
+async def test_opening_for_every_range(hass: HomeAssistant, freezer, valve_range, opening):
+    """3 % above the crack point (21), but never less than normal heating may open."""
+    entry, room, calls = await eco_room(hass, freezer)
+    trv_of(entry).set_range_manual(valve_range)
+    await choose(hass, "boost")
+    assert trv_of(entry).applied == opening and openings(calls)[-1] == opening
 
 
 async def test_ends_when_the_room_is_warm(hass: HomeAssistant, freezer):

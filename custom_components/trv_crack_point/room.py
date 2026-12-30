@@ -605,7 +605,7 @@ class RoomController:
             elif room is None:
                 demand = self.demand  # no reading yet after a restart: keep the last demand
                 self.regulator.last_at = now
-            elif self.boosting:  # each TRV opens a little above its own band, without its onboard limit
+            elif self.boosting:  # each TRV opens further than usual, see BOOST_ABOVE
                 demand = 100.0
                 self.regulator.last_at = now
             elif self.plan.active:

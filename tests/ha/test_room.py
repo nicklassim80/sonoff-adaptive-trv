@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 
+import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
@@ -295,7 +296,13 @@ async def _at(hass, freezer, *args):
     freezer.move_to(dt_util.as_utc(local(hass, *args)))
 
 
-async def test_first_of_month_stroke(hass: HomeAssistant, freezer):
+@pytest.fixture
+def no_travel(monkeypatch):
+    """The test clock stands still, so an exercise would wait for the motor for ever."""
+    monkeypatch.setattr("custom_components.trv_crack_point.trv.LIFT_S", 0)
+
+
+async def test_first_of_month_stroke(hass: HomeAssistant, freezer, no_travel):
     """Scenario: First of the month."""
     await _at(hass, freezer, 2027, 3, 1, 8, 50)
     entry = await setup_room(hass, (A, B), outdoor=4.0)
@@ -328,7 +335,7 @@ async def test_mild_first_of_month(hass: HomeAssistant, freezer):
     assert "skipped" in trv_of(entry).status_attributes()["exercise"]
 
 
-async def test_cold_day_daily_move(hass: HomeAssistant, freezer):
+async def test_cold_day_daily_move(hass: HomeAssistant, freezer, no_travel):
     """Scenario: Cold day."""
     await _at(hass, freezer, 2027, 3, 5, 8, 58)
     entry = await setup_room(hass, outdoor=4.0)
@@ -343,7 +350,7 @@ async def test_cold_day_daily_move(hass: HomeAssistant, freezer):
     assert 23 not in openings(calls[n:])
 
 
-async def test_trv_offline_on_first(hass: HomeAssistant, freezer):
+async def test_trv_offline_on_first(hass: HomeAssistant, freezer, no_travel):
     """Scenario: TRV offline on the 1st."""
     await _at(hass, freezer, 2027, 3, 1, 8, 58)
     entry = await setup_room(hass, outdoor=4.0)

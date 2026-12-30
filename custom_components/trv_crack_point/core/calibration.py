@@ -73,7 +73,7 @@ class CalibrationOutcome:
 
 
 def refuse_reason(room: float | None, target: float | None) -> str | None:
-    """Why calibration must not start now, or None if it may."""
+    """Why an automatic calibration must not start now, or None if it may. Started by hand, a warm room is fine."""
     if room is None or target is None:
         return REFUSE_NO_TEMPS
     if room >= target:

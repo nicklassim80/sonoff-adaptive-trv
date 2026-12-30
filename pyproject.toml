@@ -1,6 +1,6 @@
 [project]
 name = "sonoff-adaptive-trv"
-version = "0.3.8"
+version = "0.3.9"
 requires-python = ">=3.12"
 
 [project.optional-dependencies]

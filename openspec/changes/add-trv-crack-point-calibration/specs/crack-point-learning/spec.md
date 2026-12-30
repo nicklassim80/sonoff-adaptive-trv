@@ -261,9 +261,13 @@ While the crack point is not calibrated, the integration SHALL start a search ca
 - **WHEN** the user sets the crack point number during a search
 - **THEN** the search stops, the crack point counts as calibrated and learning re-centres on it
 
-#### Scenario: Room too warm to start
+#### Scenario: Warm room, started by hand
 - **WHEN** the button is pressed while the room is at or above target
-- **THEN** calibration does not start and the learning status reports why
+- **THEN** calibration starts, and the valve closes to cool the radiator
+
+#### Scenario: Warm room, automatic start
+- **WHEN** a TRV without a crack point is due for an automatic calibration while the room is at or above target
+- **THEN** it waits until the room is below target
 
 #### Scenario: Temperature limit reached during calibration
 - **WHEN** the raw onboard temperature reaches the limit during a calibration hold

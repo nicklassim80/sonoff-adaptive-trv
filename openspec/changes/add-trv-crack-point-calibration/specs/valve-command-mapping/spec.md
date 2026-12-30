@@ -110,7 +110,7 @@ When the TRV's opening-degree entity is unavailable, the integration SHALL keep 
 - **THEN** the closed position is sent once
 
 ### Requirement: Valve recalibration pass-through
-Pressing the valve recalibration button SHALL drive the real TRV to opening 100, wait a configurable delay (default 10 seconds), drive it to opening 0, and then restore the mapped opening for the current demand. Demand updates received during the routine MUST be applied after it ends.
+Pressing the valve recalibration button SHALL drive the real TRV to opening 100, wait a configurable delay (default 10 seconds), drive it to opening 0, wait the same delay, and then restore the mapped opening for the current demand. Demand updates received during the routine MUST be applied after it ends.
 
 #### Scenario: Recalibrate a wrapped TRV
 - **WHEN** the user presses the valve recalibration button

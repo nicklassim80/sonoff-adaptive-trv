@@ -18,9 +18,10 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     BOOST_AHEAD_S,
-    BOOST_EXTRA,
+    BOOST_ABOVE,
     BOOST_MARGIN_K,
     CALIBRATION_LIFT,
+    LIFT_S,
     CONF_CALIBRATION,
     CONF_CLOSED_OFFSET,
     CONF_CLOSING,
@@ -78,6 +79,7 @@ from .core.calibration import (
     RESULT_NO_FLOW,
     Calibration,
     CalibrationSettings,
+    REFUSE_ROOM_WARM,
     refuse_reason,
 )
 from .core.exercise import DAILY, STROKE, ExercisePlanner, ExerciseSettings
@@ -389,7 +391,10 @@ class TrvController:
                 self._save()
             self.evaluate(observe=False)
             return
+        # A warm room only stops an automatic start: the valve closes to cool first, and the target is not used after that.
         reason = refuse_reason(self.room.room_temperature, self.room.target)
+        if reason == REFUSE_ROOM_WARM:
+            reason = None
         if self.room.window.open:
             reason = "open window"
         if self.room.boosting:
@@ -398,6 +403,7 @@ class TrvController:
             reason = "the TRV is not in auto"
         if reason is not None:
             self.calibration_note = f"not started: {reason}"
+            self._log(f"calibration not started: {reason}")
             self.notify()
             return
         self._start_calibration(auto=False)
@@ -640,7 +646,7 @@ class TrvController:
         if self.room.boost_heating:  # closer to the onboard limit than usual, but not past it
             if self.boost_limiter is None:
                 self.boost_limiter = Limiter(ahead_s=BOOST_AHEAD_S, trend=self.limiter.trend)
-            self.mapped = min(100, band.full + BOOST_EXTRA)
+            self.mapped = min(100, max(band.crack + BOOST_ABOVE, band.full))
             self.limiter.suspend(now, raw)
             applied = self.boost_limiter.update(now, raw, self.limit, BOOST_MARGIN_K, settle_s, self.mapped, band)
         else:
@@ -832,17 +838,17 @@ class TrvController:
                 await self._send_pair(0, CAUSE_EXERCISE)
                 self._log("monthly full stroke (100 % → 0 %)")
                 self.room.preheat_invalidate()
+                await asyncio.sleep(delay)  # time to close all the way
                 if self.band.closed < before < self.band.full:
-                    await asyncio.sleep(delay)
                     await self._send_pair(self.band.full, CAUSE_EXERCISE)
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(LIFT_S)
             else:
                 top = self.band.full
                 cap = self.cap
                 if cap is not None:
                     top = min(top, cap)
                 await self._send_pair(top, CAUSE_EXERCISE)
-                await asyncio.sleep(delay)
+                await asyncio.sleep(LIFT_S)
                 self._log(f"daily move to the top of the band ({top} %) and back to {before} %")
             await self._send_pair(before, CAUSE_EXERCISE)
             self.exercise.done(kind, self._now())
@@ -1024,9 +1030,7 @@ class TrvController:
             return
         top, self._lift_to = self._lift_to, None
         if top is not None and self.hand is None:
-            self._lift_timer = async_call_later(
-                self.hass, float(self.opt(CONF_RECAL_DELAY_S)), partial(self._lower, cause)
-            )
+            self._lift_timer = async_call_later(self.hass, LIFT_S, partial(self._lower, cause))
             self._spawn(self._send_pair(top, cause))
             return
         self.write_gate.mark_written(self._pair(opening), now)
@@ -1072,6 +1076,7 @@ class TrvController:
             await self._send_pair(100, MOVE_CALIBRATION)
             await asyncio.sleep(float(self.opt(CONF_RECAL_DELAY_S)))
             await self._send_pair(0, MOVE_CALIBRATION)
+            await asyncio.sleep(float(self.opt(CONF_RECAL_DELAY_S)))  # time to close all the way
             self._log("valve recalibrated (100 % → 0 %)")
             self.moved_to = 0  # so the way back up is a lift
         finally:

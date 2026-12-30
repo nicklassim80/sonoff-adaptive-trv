@@ -210,7 +210,7 @@ Each TRV counts moves per day by cause and shows today's and yesterday's counts.
 
 A per-TRV exercise scheduler is driven by the room's tick:
 - **Monthly:** on the 1st at the exercise time (default 09:00), only when it is below the outdoor threshold (default 10 °C), the existing recalibration routine runs: 100, then the delay, then 0, then the applied opening. TRVs go one after another, 2 min apart. On a mild 1st, or without an outdoor reading, that month is skipped.
-- **Daily:** once, at the exercise time (09:00), when the outdoor temperature is below 10 °C, each TRV is moved to C + open span once, held only for the recalibration delay (10 s), then back to the opening it had before. At most one daily move per TRV per day. It is skipped if the TRV was at the top of its band in the last 24 h (tracked from the write gate), so heating days cost nothing extra. Without an outdoor reading it is skipped. The monthly stroke counts as that day's move.
+- **Daily:** once, at the exercise time (09:00), when the outdoor temperature is below 10 °C, each TRV is moved to C + open span once, then straight back to the opening it had before (no hold, only the motor's travel time). At most one daily move per TRV per day. It is skipped if the TRV was at the top of its band in the last 24 h (tracked from the write gate), so heating days cost nothing extra. Without an outdoor reading it is skipped. The monthly stroke counts as that day's move.
 - **Limits and learning:**
   - The daily move respects the limiter cap.
   - Learning treats exercise like a recalibration: the gate is paused and the hold restarted.
@@ -239,4 +239,4 @@ A per-TRV exercise scheduler is driven by the room's tick:
 
 ## Open Questions
 
-- None. The exercise time (09:00) and the daily move's hold (the recalibration delay, 10 s) are expert settings.
+- None. The exercise time (09:00) is an expert setting.
