@@ -28,6 +28,7 @@ const TEXT = {
     steps: (h) => `Openings in the last ${h} hours`, opening: "Valve", from: "From", change: "Before → after", no_history: "No temperature history yet",
     log: "Latest log lines", no_log: "Nothing logged lately.", now: "now",
     curve: (n, h, a, b) => `Temperature, ${n}, last ${h} hours, between ${a} and ${b}`, temperature: "Temperature", range: "Curves", hours: (h) => `${h} hours`, max: "max",
+    heating: "Heating", warm: "Warm enough", rooms: "Rooms", about_room: "Curve, explanation and schedule", details: "Details",
     room_temp: "Room temperature", outdoor: (a) => `Outside ${a}`, later: (h, a) => `in ${h} hours ${a}`,
     l_device: "Settings and values", l_trv: "The TRV itself", l_room: "Room device", l_basic: "Room settings", l_global: "All settings", change_it: "change",
     why: "Why this much heat", w_p: "room now", w_i: "room over time", w_outdoor: "outside", w_sun: "sun", w_sum: (d) => `= ${d}\u00a0%`,
@@ -72,6 +73,7 @@ const TEXT = {
     steps: (h) => `Ventilens trin de sidste ${h} timer`, opening: "Ventil", from: "Fra kl.", change: "Før → efter", no_history: "Ingen temperaturhistorik endnu",
     log: "Seneste loglinjer", no_log: "Intet i loggen for nylig.", now: "nu",
     curve: (n, h, a, b) => `Temperatur, ${n}, de sidste ${h} timer, mellem ${a} og ${b}`, temperature: "Temperatur", range: "Kurver", hours: (h) => `${h} timer`, max: "maks.",
+    heating: "Varmer", warm: "Varmt nok", rooms: "Rum", about_room: "Kurve, forklaring og tidsplan", details: "Detaljer",
     room_temp: "Rummets temperatur", outdoor: (a) => `Ude ${a}`, later: (h, a) => `om ${h} timer ${a}`,
     l_device: "Indstillinger og værdier", l_trv: "Selve TRV'en", l_room: "Rummets enhed", l_basic: "Rummets indstillinger", l_global: "Alle indstillinger", change_it: "ret",
     why: "Derfor varmes der så meget", w_p: "rummet nu", w_i: "rummet over tid", w_outdoor: "udetemperatur", w_sun: "sol", w_sum: (d) => `= ${d}\u00a0%`,
@@ -100,27 +102,51 @@ const TEXT = {
 };
 
 const STYLE = `
+/* The look: dark in every Home Assistant theme. Only this block holds colours. */
+:host {
+  --bg: #10100f; --up: #2a2a27; --heat: #f39a5f; --heat-bg: #35221a; --lamp: #f6d88f; --on-lamp: #29210d; --radius: 14px;
+  --primary-background-color: var(--bg); --card-background-color: #1c1c1a; --ha-card-background: #1c1c1a; --secondary-background-color: var(--up);
+  --primary-text-color: #f5f3ed; --secondary-text-color: #a8a59c; --divider-color: #3a3a36; --primary-color: var(--lamp); --text-primary-color: var(--on-lamp);
+  --warning-color: #f39a5f; --error-color: #ff8a7a; --ha-card-border-radius: var(--radius); --temp: #5b98de; --valve: #d97b40;
+  --mdc-icon-size: 22px; color-scheme: dark; }
 :host { display: block; min-height: 100%; background: var(--primary-background-color, #fafafa); color: var(--primary-text-color, #212121);
-  font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, sans-serif)); font-size: 16px; line-height: 1.4; }
+  font-family: "Hanken Grotesk", system-ui, sans-serif; font-size: 16px; line-height: 1.4; }
 * { box-sizing: border-box; }
-.bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; height: var(--header-height, 56px); padding: 0 16px;
-  background: var(--app-header-background-color, var(--primary-color, #03a9f4)); color: var(--app-header-text-color, #fff); }
+.bar { padding: 8px 8px 0; }
+.bar button { width: 48px; height: 48px; padding: 12px; border: 0; background: none; color: inherit; cursor: pointer; }
 .bar svg { width: 24px; height: 24px; fill: currentColor; }
-.bar h1 { margin: 0; font-size: 20px; font-weight: 400; }
-.bar button { width: 48px; height: 48px; margin-left: -12px; padding: 12px; border: 0; background: none; color: inherit; cursor: pointer; }
-main { max-width: 1160px; margin: 0 auto; padding: 16px 16px 48px; }
+h1 { margin: 0; font-size: 28px; font-weight: 700; line-height: 1.1; letter-spacing: -.02em; }
+main { max-width: 1240px; margin: 0 auto; padding: 28px 24px 56px; }
 .summary { margin: 4px 0 20px; color: var(--secondary-text-color, #727272); }
 .summary b { color: var(--primary-text-color, #212121); font-weight: 500; }
-.room { margin: 0 0 20px; background: var(--ha-card-background, var(--card-background-color, #fff)); border-radius: var(--ha-card-border-radius, 12px);
-  border: 1px solid var(--divider-color, #e0e0e0); overflow: hidden; }
-.room > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; padding: 14px 20px; }
-h2 { margin: 0; font-size: 20px; font-weight: 500; }
-h3 { margin: 0; font-size: 16px; font-weight: 500; }
+.rooms { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 9px; margin: 0 0 14px; }
+.tile { display: grid; gap: 14px; padding: 13px; border: 0; border-radius: var(--radius); background: var(--ha-card-background); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.tile.heat { background: var(--heat-bg); }
+.tile .top { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.tile .top span { min-width: 0; overflow-wrap: anywhere; }
+.tile .temp { font-size: 30px; font-weight: 600; line-height: 1.1; letter-spacing: -.03em; }
+.tile.heat .sub { color: #e2c3ad; }
+.tile.heat ha-icon { color: var(--heat); }
+ha-icon { display: inline-flex; flex: none; }
+.room { margin: 40px 0 0; scroll-margin-top: 16px; }
+.room > header { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+.room > header .what { flex: 1; min-width: 0; }
+.room > header .temp { font-size: 36px; font-weight: 600; line-height: 1.1; letter-spacing: -.03em; white-space: nowrap; }
+.badge { display: grid; flex: none; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--up); --mdc-icon-size: 26px; }
+.badge.heat { background: var(--heat-bg); color: var(--heat); }
+.trvs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 350px), 1fr)); gap: 12px; align-items: start; }
+main { container-type: inline-size; }
+@container (min-width: 760px) { .beside { grid-column: 2 / -1; } }
+.card { padding: 16px; border-radius: var(--radius); background: var(--ha-card-background); }
+.fold { margin: 12px 0 0; padding: 4px 16px; border-radius: var(--radius); background: var(--ha-card-background); }
+.fold[open] { padding-bottom: 16px; }
+h2 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
+h3 { margin: 0; font-size: 17px; font-weight: 600; }
 .muted, .sub { color: var(--secondary-text-color, #727272); }
 .sub { font-size: 14px; }
 .num { font-variant-numeric: tabular-nums; }
-.trv { padding: 14px 20px; border-top: 1px solid var(--divider-color, #e0e0e0); }
-.grid { display: grid; grid-template-columns: minmax(180px, 1.3fr) minmax(160px, 1fr) minmax(170px, 1fr) minmax(260px, 2.2fr) 64px; gap: 8px 24px; align-items: start; }
+.trv > header { display: flex; justify-content: space-between; gap: 12px; }
+.values { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin: 14px 0 16px; }
 .name button { padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .name button:hover { text-decoration: underline; }
 button:focus-visible, summary:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 2px; border-radius: 4px; }
@@ -130,10 +156,9 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--primary-c
 .state.warn svg { color: var(--warning-color, #ffa600); }
 .state.bad svg { color: var(--error-color, #db4437); }
 .state.ok svg { color: var(--secondary-text-color, #727272); }
-.big { font-size: 20px; }
-.big .before { color: var(--secondary-text-color, #727272); }
+.big { font-size: 26px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; }
+.big .before { font-size: 18px; font-weight: 400; color: var(--secondary-text-color, #727272); }
 .curve { position: relative; touch-action: pan-y; }
-:host { --temp: #0a8fd0; --valve: #d9601f; }
 .curve .plot-area { position: relative; }
 .curve svg { display: block; width: 100%; overflow: visible; }
 .curve polyline { fill: none; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
@@ -153,7 +178,7 @@ a:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline-offs
 .links { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 14px; }
 .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin: 4px 0 20px; }
 .head .summary { margin: 0; }
-.about { display: grid; grid-template-columns: 1fr minmax(260px, 1fr); gap: 12px 32px; padding: 0 20px 14px; }
+.about { display: grid; grid-template-columns: 1fr minmax(260px, 1fr); gap: 16px 32px; padding: 8px 0 16px; }
 .about .facts { display: grid; align-content: start; gap: 6px; font-size: 14px; }
 .about .links { margin-top: 4px; }
 .axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--secondary-text-color, #727272); }
@@ -161,27 +186,29 @@ a:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline-offs
 .tip { position: absolute; bottom: 100%; padding: 4px 8px; white-space: nowrap; font-size: 13px; pointer-events: none; z-index: 1; border-radius: 6px;
   background: var(--card-background-color, #fff); border: 1px solid var(--divider-color, #e0e0e0); box-shadow: 0 2px 6px rgb(0 0 0 / .2); }
 .tip b { font-weight: 500; }
-.run { margin-top: 12px; }
+.run { margin: 0 0 14px; }
 .track { height: 6px; margin-bottom: 6px; border-radius: 3px; background: var(--divider-color, #e0e0e0); overflow: hidden; }
 .track i { display: block; height: 100%; border-radius: 3px; background: var(--primary-color, #03a9f4); }
-details { margin-top: 8px; font-size: 14px; }
-summary { width: fit-content; padding: 4px 0; color: var(--secondary-text-color, #727272); cursor: pointer; }
+details { margin-top: 12px; font-size: 14px; }
+summary { min-height: 44px; padding: 11px 0; color: var(--secondary-text-color, #727272); cursor: pointer; }
+caption { padding-bottom: 4px; text-align: left; color: var(--secondary-text-color); }
 table { margin-top: 4px; border-collapse: collapse; }
 th, td { padding: 4px 24px 4px 0; text-align: left; font-weight: 400; }
 th { color: var(--secondary-text-color, #727272); }
-.log { padding: 14px 20px; }
+.log { padding: 16px; }
 .log ol { list-style: none; margin: 8px 0 0; padding: 0; font-size: 14px; }
 .log li { display: grid; grid-template-columns: minmax(52px, max-content) 1fr; gap: 12px; padding: 6px 0; border-top: 1px solid var(--divider-color, #e0e0e0); overflow-wrap: anywhere; }
 .log li:first-child { border-top: 0; }
-.btn { min-height: 40px; padding: 8px 16px; border: 1px solid var(--divider-color, #e0e0e0); border-radius: 20px; background: none; color: var(--primary-text-color, #212121); font: inherit; font-size: 14px; cursor: pointer; }
-.btn:hover { background: var(--secondary-background-color, #f5f5f5); }
+.btn { min-height: 44px; padding: 8px 16px; border: 1px solid transparent; border-radius: 22px; background: var(--up); font-weight: 600; color: var(--primary-text-color, #212121); font-family: inherit; font-size: 15px; cursor: pointer; }
+.btn:hover { background: #383834; }
+.btn.main:hover { background: #ffe7a8; }
 .btn.main { border-color: var(--primary-color, #03a9f4); background: var(--primary-color, #03a9f4); color: var(--text-primary-color, #fff); }
-.btn[aria-pressed="true"] { border-color: var(--primary-color, #03a9f4); box-shadow: inset 0 0 0 1px var(--primary-color, #03a9f4); }
+.btn[aria-pressed="true"] { background: var(--primary-text-color); color: var(--bg); }
 .btn:disabled { opacity: .5; cursor: default; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.away { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; padding: 14px 20px; }
-.away.on { border-left: 4px solid var(--primary-color, #03a9f4); }
-.plan { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 0 20px 12px; }
+.away { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+.away.on { background: var(--heat-bg); }
+.plan { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 dialog { width: min(640px, calc(100vw - 16px)); max-height: calc(100dvh - 32px); padding: 0; border: 0; border-radius: var(--ha-card-border-radius, 12px);
   background: var(--card-background-color, #fff); color: var(--primary-text-color, #212121); overflow: auto; }
 dialog::backdrop { background: rgb(0 0 0 / .5); }
@@ -206,14 +233,9 @@ fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border:
 legend { margin-bottom: 8px; padding: 0; font-weight: 500; }
 .error { color: var(--error-color, #db4437); font-size: 14px; }
 .error:empty { display: none; }
-@media (max-width: 1000px) {
-  .grid { grid-template-columns: 1fr 1fr; }
-  .about { grid-template-columns: 1fr; }
-  .name, .plot { grid-column: 1 / -1; }
-  .name { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; }
-  .bat { grid-column: 1 / -1; display: flex; gap: 8px; }
-}
-@media (max-width: 600px) { main { padding: 12px 8px 40px; } .summary { margin: 4px 8px 16px; } .room > header, .trv, .log, .plan, .about, .away { padding-left: 16px; padding-right: 16px; } }
+@container (max-width: 1000px) { .about { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { main { padding: 12px 12px 40px; } .rooms { grid-template-columns: 1fr 1fr; } .room > header .temp { font-size: 30px; } }
+@media (prefers-reduced-motion: no-preference) { :host { scroll-behavior: smooth; } }
 `;
 
 const ICONS = {
@@ -421,15 +443,16 @@ class StatusPanel extends HTMLElement {
       ? [h("p", { class: "summary", role: "status" }, this._failed ? t.failed : t.loading)]
       : [
           this._failed && h("p", { class: "summary", role: "status" }, t.failed),
-          data.rooms.length ? h("div", { class: "head" }, this._summary(data),
+          data.rooms.length ? h("div", { class: "head" }, h("div", {}, h("h1", {}, t.title), this._summary(data)),
             h("div", { class: "row" }, this._hass.user?.is_admin && h("span", { class: "sub" }, this._go(DOMAIN_URL, t.l_global)), this._ranges())) : h("p", {}, t.empty),
+          data.rooms.length > 0 && h("nav", { class: "rooms", "aria-label": t.rooms }, data.rooms.map((room) => this._tile(room))),
           data.rooms.length > 0 && data.home && this._away(data.home),
           ...data.rooms.map((room) => this._room(room)),
           data.rooms.length > 0 && this._log(data.log),
         ];
-    this.shadowRoot.replaceChildren(
-      h("style", {}, STYLE), h("div", { class: "bar" }, menu, h("h1", {}, t.title)), h("main", {}, body),
-    );
+    this.shadowRoot.replaceChildren(...[
+      h("style", {}, STYLE), menu && h("div", { class: "bar" }, menu), h("main", {}, body),
+    ].filter(Boolean));
     if (focus) this.shadowRoot.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
   }
 
@@ -485,7 +508,7 @@ class StatusPanel extends HTMLElement {
   _away(home) {
     const t = this._t;
     const open = () => this._awayDialog(home);
-    return h("section", { class: `room away${home.away ? " on" : ""}` },
+    return h("section", { class: `card away${home.away ? " on" : ""}` },
       h("div", {}, h("h2", {}, t.away_title),
         home.away && h("div", { class: "sub num" }, home.return_at ? t.away_back(this._when(home.return_at)) : t.away_open)),
       h("div", { class: "row" },
@@ -647,7 +670,7 @@ class StatusPanel extends HTMLElement {
     const t = this._t;
     const off = room.mode === "off";
     const facts = [
-      room.sensor_missing ? t.no_sensor : this._deg(room.temperature),
+      room.sensor_missing && t.no_sensor,
       off ? t.off : `${t.target} ${this._deg(room.target)}${t[room.preset] ? ` (${t[room.preset]})` : ""}`,
       room.boost_until && t.until(this._time(room.boost_until)),
       !off && room.demand !== null && `${t.demand} ${room.demand} %`,
@@ -655,11 +678,46 @@ class StatusPanel extends HTMLElement {
       room.preheat && t.preheat,
       room.sun && t.sun,
     ].filter(Boolean);
-    return h("section", { class: "room" },
-      h("header", {}, h("h2", {}, room.name), h("span", { class: "muted num" }, facts.join(" · "))),
-      this._about(room),
-      this._plan(room),
-      room.trvs.map((trv) => this._trv(trv)));
+    const single = room.trvs.length === 1; // there is space beside it
+    return h("section", { class: "room", id: `room-${room.id}` },
+      h("header", {}, h("span", { class: `badge${this._heats(room) ? " heat" : ""}` }, this._roomIcon(room)),
+        h("div", { class: "what" }, h("h2", {}, room.name), h("div", { class: "sub num" }, facts.join(" · "))),
+        !room.sensor_missing && h("div", { class: "temp num" }, this._deg(room.temperature))),
+      h("div", { class: "trvs" }, room.trvs.map((trv) => this._trv(trv)),
+        single && h("div", { class: "card beside" }, this._about(room), this._plan(room))),
+      !single && this._fold(`room-${room.id}`, "fold", t.about_room, this._about(room), this._plan(room)));
+  }
+
+  _heats(room) {
+    return room.mode !== "off" && !room.window && room.demand > 0;
+  }
+
+  /** The icon of the room's thermostat, else of its area. */
+  _roomIcon(room) {
+    const entity = this._hass.entities?.[room.climate];
+    const area = entity?.area_id || this._hass.devices?.[entity?.device_id]?.area_id;
+    return h("ha-icon", { icon: entity?.icon || this._hass.areas?.[area]?.icon || "mdi:radiator", "aria-hidden": "true" });
+  }
+
+  /** A room at a glance; goes to the room below. */
+  _tile(room) {
+    const t = this._t;
+    const heats = this._heats(room);
+    const measuring = room.trvs.filter((x) => x.calibration).length;
+    const problems = room.trvs.filter((x) => x.problems.length).length;
+    const state = room.sensor_missing ? t.no_sensor : problems ? t.attention(problems) : measuring ? t.measuring(measuring)
+      : room.mode === "off" ? t.off : room.window ? t.window : heats ? t.heating : t.warm;
+    return h("button", { class: `tile${heats ? " heat" : ""}`, "data-focus": `tile-${room.id}`,
+      onclick: () => this.shadowRoot.getElementById(`room-${room.id}`)?.scrollIntoView({ block: "start" }) },
+      h("span", { class: "top" }, this._roomIcon(room), h("span", {}, room.name)),
+      h("span", {}, h("span", { class: "temp num" }, this._deg(room.temperature)),
+        h("div", { class: "sub num" }, room.mode === "off" ? state : `${state} · ${t.target} ${this._deg(room.target)}`)));
+  }
+
+  /** Something to open; stays open when the page is drawn again. */
+  _fold(key, cls, title, ...content) {
+    return h("details", { class: cls, open: this._open.has(key), ontoggle: (ev) => (ev.target.open ? this._open.add(key) : this._open.delete(key)) },
+      h("summary", { "data-focus": `fold-${key}` }, title), content);
   }
 
   _about(room) {
@@ -706,34 +764,33 @@ class StatusPanel extends HTMLElement {
     const [kind, text] = this._state(trv);
     const low = trv.problems.includes("battery");
     const same = trv.before === null || trv.before === undefined || trv.now === null;
-    return h("div", { class: "trv" },
-      h("div", { class: "grid" },
+    const battery = low ? t.low_battery : t.battery;
+    return h("article", { class: "card trv" },
+      h("header", {},
         h("div", { class: "name" },
           h("h3", {}, h("button", { "data-focus": trv.id, onclick: () => this._fire("hass-more-info", { entityId: trv.entity }) }, trv.name)),
           h("div", { class: `state ${kind}` }, icon(kind), h("span", {}, text))),
+        trv.battery !== null && h("div", { class: `state ${low ? "bad" : "ok"}`, title: battery, "aria-label": battery, role: "group" },
+          low ? icon("bad") : h("ha-icon", { icon: "mdi:battery-outline", style: "--mdc-icon-size:18px", "aria-hidden": "true" }), h("span", { class: "num" }, `${trv.battery} %`))),
+      h("div", { class: "values" },
         h("div", {},
           h("div", { class: "sub" }, t.valve),
           h("div", { class: "big num" }, trv.opening === null ? "–" : `${trv.opening} %`),
-          h("div", { class: "sub num" }, this._value(trv.crack_entity, trv.calibrated ? t.crack(trv.crack) : t.guess(trv.crack), t.change_it)),
-          !trv.calibration && h("div", { class: "sub num" }, this._value(trv.range_entity, t.band(trv.closed, trv.full), t.change_it))),
+          h("div", { class: "sub num" }, this._value(trv.crack_entity, trv.calibrated ? t.crack(trv.crack) : t.guess(trv.crack), t.change_it))),
         h("div", {},
           h("div", { class: "sub" }, t.onboard),
           h("div", { class: "big num" }, !same && h("span", { class: "before" }, `${this._num(trv.before)} → `), this._deg(trv.now)),
-          h("div", { class: "num" }, this._value(trv.limit_entity, t.limit(this._deg(trv.limit)), t.change_it)),
-          h("div", { class: "sub num" }, trv.since && t.since(this._time(trv.since)))),
-        h("div", { class: "plot" }, this._chart({ name: trv.name, title: t.temperature, temps: this._history[trv.temperature_entity],
-          openings: this._history[trv.opening_entity] || [], limit: trv.limit, floor: Math.min(trv.closed, trv.opening ?? trv.closed) - 1 })),
-        h("div", { class: "bat" },
-          h("div", { class: "sub" }, t.battery),
-          h("div", { class: `state ${low ? "bad" : "ok"}`, title: low ? t.low_battery : t.battery, "aria-label": low ? t.low_battery : t.battery, role: "group" },
-            low && icon("bad"), h("span", { class: "num" }, trv.battery === null ? "–" : `${trv.battery} %`)))),
+          h("div", { class: "sub num" }, this._value(trv.limit_entity, t.limit(this._deg(trv.limit)), t.change_it), trv.since && ` · ${t.since(this._time(trv.since))}`))),
       trv.calibration && this._progress(trv.calibration),
-      h("div", { class: "row", style: "justify-content:space-between;margin-top:10px" },
-        trv.moves && h("span", { class: "sub num" }, `${t.wear(trv.moves.today, trv.moves.yesterday)} · ${trv.last_stroke ? t.stroke(this._when(trv.last_stroke)) : t.no_stroke}`),
-        this._hass.user?.is_admin && h("div", { class: "links" },
+      this._chart({ name: trv.name, title: t.temperature, temps: this._history[trv.temperature_entity],
+        openings: this._history[trv.opening_entity] || [], limit: trv.limit, floor: Math.min(trv.closed, trv.opening ?? trv.closed) - 1 }),
+      this._fold(trv.id, "", t.details,
+        !trv.calibration && h("div", { class: "num" }, this._value(trv.range_entity, t.band(trv.closed, trv.full), t.change_it)),
+        trv.moves && h("p", { class: "sub num" }, `${t.wear(trv.moves.today, trv.moves.yesterday)} · ${trv.last_stroke ? t.stroke(this._when(trv.last_stroke)) : t.no_stroke}`),
+        this._steps(trv),
+        this._hass.user?.is_admin && h("div", { class: "links", style: "margin-top:12px" },
           trv.device && this._go(`/config/devices/device/${trv.device}`, t.l_device),
-          trv.trv_device && this._go(`/config/devices/device/${trv.trv_device}`, t.l_trv))),
-      this._steps(trv));
+          trv.trv_device && this._go(`/config/devices/device/${trv.trv_device}`, t.l_trv))));
   }
 
   _progress(cal) {
@@ -829,22 +886,20 @@ class StatusPanel extends HTMLElement {
     const t = this._t;
     const steps = openingSteps(this._history[trv.opening_entity] || [], this._history[trv.temperature_entity] || [], Date.now() / 1000);
     if (!steps.length) return null;
-    const key = `steps-${trv.id}`;
-    return h("details", { open: this._open.has(trv.id), ontoggle: (ev) => (ev.target.open ? this._open.add(trv.id) : this._open.delete(trv.id)) },
-      h("summary", { "data-focus": key }, t.steps(this._hours)),
-      h("table", { class: "num" },
-        h("thead", {}, h("tr", {}, [t.from, t.opening, t.change].map((c) => h("th", { scope: "col" }, c)))),
-        h("tbody", {}, steps.map((s) => h("tr", {}, h("td", {}, this._time(s.from)), h("td", {}, `${s.opening} %`),
-          h("td", {}, `${this._num(s.before)} → ${this._deg(s.after)}`))))));
+    return h("table", { class: "num" },
+      h("caption", {}, t.steps(this._hours)),
+      h("thead", {}, h("tr", {}, [t.from, t.opening, t.change].map((c) => h("th", { scope: "col" }, c)))),
+      h("tbody", {}, steps.map((s) => h("tr", {}, h("td", {}, this._time(s.from)), h("td", {}, `${s.opening} %`),
+        h("td", {}, `${this._num(s.before)} → ${this._deg(s.after)}`)))));
   }
 
   _log(lines) {
     const t = this._t;
-    return h("section", { class: "room log" }, h("h2", {}, t.log),
+    return h("section", { class: "room" }, h("header", {}, h("h2", {}, t.log)), h("div", { class: "card log" },
       lines.length
         ? h("ol", {}, lines.map((l) => h("li", {}, h("span", { class: "muted num" }, this._time(l.at)),
             h("span", {}, h("span", { class: "muted" }, `${l.source || l.room}: `), l.message))))
-        : h("p", { class: "muted" }, t.no_log));
+        : h("p", { class: "muted" }, t.no_log)));
   }
 }
 

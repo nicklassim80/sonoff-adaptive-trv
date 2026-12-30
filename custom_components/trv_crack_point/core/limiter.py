@@ -19,7 +19,8 @@ cold) always goes too far. The limiter therefore makes few, direct moves and rem
 - An opening that leaves the TRV below limit - margin for `RETRY_S` gives too little heat: one opening
   more is allowed again. Where one opening is too cold and the next too hot, the valve thus changes
   slowly between the two; otherwise it rests.
-- While the limit is off (boost) only the trend is followed. Heat from then can close the valve afterwards,
+- A boost has a limiter of its own that looks less far ahead, so it heats closer to the limit. Meanwhile
+  this one only follows the trend. Heat from then can close the valve afterwards,
   but does not count against an opening before that one has had its settle time.
 - A new crack point or limit clears what was learned. An unknown temperature changes nothing.
 """
@@ -90,6 +91,7 @@ class Limiter:
     opening: int | None = None  # the opening in use, and since when
     since: float | None = None
     trend: Trend = field(default_factory=Trend, compare=False, repr=False)
+    ahead_s: float = AHEAD_S  # not stored
     lowered: bool = False  # the last move was down
     too_hot: int | None = None  # the opening found too hot by the last update, if any
 
@@ -109,7 +111,7 @@ class Limiter:
         return opening
 
     def suspend(self, now: float, raw: float | None) -> None:
-        """The limit is off now: forget the opening in use and the brake, keep the ceiling."""
+        """Another limiter decides now: forget the opening in use and the brake, keep the ceiling."""
         if raw is not None:
             self.trend.add(now, raw)
         self.too_hot = self.opening = self.since = self.cold_since = None
@@ -119,7 +121,7 @@ class Limiter:
 
     def _learn(self, now: float, raw: float, limit: float, margin: float, settle_s: float, mapped: int, band: Band) -> None:
         self.trend.add(now, raw)
-        expected = self.trend.ahead(now, AHEAD_S)
+        expected = self.trend.ahead(now, self.ahead_s)
         far = expected >= limit + OVER_K
         if raw >= limit or expected >= limit:
             current = mapped if self.opening is None else self.opening

@@ -11,6 +11,8 @@ import sys
 
 import pytest
 
+from custom_components.trv_crack_point.const import CONF_OPEN_SPAN, DEFAULT_OPTIONS
+
 pytest_plugins = "pytest_homeassistant_custom_component"
 
 
@@ -32,3 +34,10 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 
 # Frozen time makes asyncio's slow-callback warning fire on every tick; it is noise here.
 logging.getLogger("asyncio").setLevel(logging.ERROR)
+
+
+@pytest.fixture(autouse=True)
+def range_of_two(request, monkeypatch):
+    """The tests are written for a valve range of 2 %: crack 21, band 20-23. The real default is 1 % (see test_default_range)."""
+    if request.node.name != "test_default_range":
+        monkeypatch.setitem(DEFAULT_OPTIONS, CONF_OPEN_SPAN, 2)

@@ -4,7 +4,7 @@ from core.limiter import RETRY_S, Limiter, Trend
 from core.mapping import Band
 
 LIMIT, MARGIN, SETTLE = 35.0, 2.0, 2700.0
-BAND = Band(21)  # closed 20, openings 21-23
+BAND = Band(21, open_span=2)  # closed 20, openings 21-23
 
 
 def step(lim: Limiter, now: float, raw: float | None, mapped: int = 23, band: Band = BAND, limit: float = LIMIT) -> int:
@@ -49,7 +49,7 @@ def test_closes_before_the_limit_when_heading_far_past_it():
 
 def test_dining_room_goes_from_26_to_25():
     """Measured 29 December 2026: 27.0 °C, up 0.5 K in 13 min, limit 28 °C. It closed to 24 % before."""
-    lim, band = Limiter(ceiling=26, crack=25, limit=28.0, opening=24, since=-2900.0), Band(25)
+    lim, band = Limiter(ceiling=26, crack=25, limit=28.0, opening=24, since=-2900.0), Band(25, open_span=2)
     reports = {0: 26.0, 2023: 26.5, 2776: 27.0}
     for now in sorted({*range(0, 4500, 60), *reports}):
         raw = reports[max(t for t in reports if t <= now)]
@@ -191,7 +191,7 @@ def test_unknown_temperature_changes_nothing():
 
 def test_new_crack_point_or_limit_starts_over():
     lim = limited_at_22()
-    assert step(lim, 900, 34.0, mapped=26, band=Band(24)) == 26
+    assert step(lim, 900, 34.0, mapped=26, band=Band(24, open_span=2)) == 26
     lim = limited_at_22()
     assert step(lim, 900, 34.0, limit=37.0) == 23
 

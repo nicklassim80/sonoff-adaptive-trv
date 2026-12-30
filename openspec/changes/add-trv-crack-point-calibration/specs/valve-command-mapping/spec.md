@@ -7,11 +7,11 @@ Turns the 0–100 % valve demand from Versatile Thermostat into the TRV's real o
 ## ADDED Requirements
 
 ### Requirement: Control band definition
-Each TRV SHALL have a control band defined by its crack point C, a closed offset (default 1) and an open span (default 2). The closed position is C minus the closed offset, never below 0. The fully open position is C plus the open span, never above 100.
+Each TRV SHALL have a control band defined by its crack point C, a closed offset (default 1) and an open span (default 1). The closed position is C minus the closed offset, never below 0. The fully open position is C plus the open span, never above 100.
 
 #### Scenario: Default band with crack point 21
 - **GIVEN** crack point 21 and default offsets
-- **THEN** the closed position is 20 and the fully open position is 23
+- **THEN** the closed position is 20 and the fully open position is 22
 
 #### Scenario: Band clamped at zero
 - **GIVEN** crack point 0 and closed offset 1

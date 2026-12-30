@@ -4,6 +4,9 @@ import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 
+from custom_components.trv_crack_point.const import BOOST_AHEAD_S, BOOST_MARGIN_K
+from custom_components.trv_crack_point.core.limiter import Limiter
+from custom_components.trv_crack_point.core.mapping import Band
 from custom_components.trv_crack_point.panel import status
 
 from .helpers import (
@@ -109,21 +112,33 @@ async def test_other_preset_or_target_ends_it(hass: HomeAssistant, freezer):
     assert room.target == 19.0
 
 
-async def test_onboard_limit_is_off_until_the_end(hass: HomeAssistant, freezer):
-    """Scenario: Boost at the onboard limit. What the limiter learned before is kept."""
+async def test_onboard_limit_applies(hass: HomeAssistant, freezer):
+    """Scenario: Boost at the onboard limit. What the limiter learned before is neither used nor changed."""
     entry, room, _ = await eco_room(hass, freezer)
     c = trv_of(entry)
     c.limiter.ceiling = 22
     await choose(hass, "boost")
-    for onboard in (30.0, 35.5, 38.0):
-        await tick(hass, freezer, 5)
-        set_onboard(hass, onboard)
-        await hass.async_block_till_done()
-        assert c.applied == 24 and not c.limited and c.cap is None
+    assert c.applied == 24 and not c.limited
+    set_onboard(hass, 35.0)
+    await tick(hass, freezer, 1)
+    assert room.boosting and c.limited and c.applied < 24
+    set_onboard(hass, 36.0)
+    await tick(hass, freezer, 1)
+    assert c.applied <= c.band.closed
     await choose(hass, "none")
-    assert c.applied <= c.band.closed and c.limiter.ceiling == 22
-    await choose(hass, "comfort")  # wants heat again, but the TRV is still too hot
-    assert c.applied <= c.band.closed and c.limiter.ceiling == 22
+    assert c.boost_limiter is None and c.limiter.ceiling == 22
+
+
+def test_heats_closer_to_the_limit_than_normal():
+    """Scenario: Boost near the onboard limit. The same rise throttles normal heating, but not yet a boost."""
+    applied = {}
+    for preset in ("comfort", "boost"):
+        limiter = Limiter() if preset == "comfort" else Limiter(ahead_s=BOOST_AHEAD_S)
+        band = Band(21, open_span=2)
+        margin = 2.0 if preset == "comfort" else BOOST_MARGIN_K
+        for minute, raw in ((0, 32.0), (10, 32.5), (20, 33.0), (30, 33.5)):
+            applied[preset] = limiter.update(minute * 60, raw, 35.0 - 0.5, margin, 2700, band.full, band)
+    assert applied["comfort"] < 23 and applied["boost"] == 23
 
 
 async def test_limit_applies_with_an_open_window(hass: HomeAssistant, freezer):

@@ -19,5 +19,5 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/nicklassim80/sonoff-adaptive-trv/issues",
   "requirements": [],
-  "version": "0.3.7"
+  "version": "0.3.8"
 }

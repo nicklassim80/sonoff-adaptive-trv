@@ -102,7 +102,7 @@
           },
           "boost": {
             "name": "Boost",
-            "description": "Heats a room quickly for a while, then goes back to the preset or target from before. Start it with preset boost. The valves open 1 % above their usual range, and the maximum onboard temperature does not apply meanwhile.",
+            "description": "Heats a room quickly for a while, then goes back to the preset or target from before. Start it with preset boost. The valves open 1 % above their usual range, and the radiators may come closer to their maximum onboard temperature than usual.",
             "data": {
               "boost_minutes": "Boost for at most",
               "boost_rise": "Stop after a rise of"
@@ -414,7 +414,7 @@
           },
           "boost": {
             "name": "Boost",
-            "description": "Heats a room quickly for a while, then goes back to the preset or target from before. Start it with preset boost. The valves open 1 % above their usual range, and the maximum onboard temperature does not apply meanwhile.",
+            "description": "Heats a room quickly for a while, then goes back to the preset or target from before. Start it with preset boost. The valves open 1 % above their usual range, and the radiators may come closer to their maximum onboard temperature than usual.",
             "data": {
               "boost_minutes": "Boost for at most",
               "boost_rise": "Stop after a rise of"

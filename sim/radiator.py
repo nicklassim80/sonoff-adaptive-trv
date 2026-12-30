@@ -94,7 +94,7 @@ def simulate(
                 min(1.0, p.tpi_coef_int * (target - room) + p.tpi_coef_ext * (target - out)),
             )
 
-        band = Band(learner.crack)
+        band = Band(learner.crack, open_span=2)
         raw = round(cover / p.sensor_step) * p.sensor_step
         mapped = map_demand(demand, band)
         applied = limiter.update(t, raw, limit_c, 2.0, 2700.0, mapped, band)

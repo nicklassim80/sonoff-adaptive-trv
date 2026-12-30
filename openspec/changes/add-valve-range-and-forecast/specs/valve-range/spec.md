@@ -3,12 +3,12 @@
 ## ADDED Requirements
 
 ### Requirement: Range per TRV
-Each TRV SHALL have its own range above its crack point, starting at the room's "Fully open above crack point" setting (default 2 %). The range SHALL be kept across restarts.
+Each TRV SHALL have its own range above its crack point, starting at the room's "Fully open above crack point" setting (default 1 %). The range SHALL be kept across restarts.
 
 #### Scenario: Two valves in one room
 - **GIVEN** a room with TRVs A and B, and A's range has widened to 6 %
 - **WHEN** the demand is 100 %
-- **THEN** A opens to its crack point + 6 and B to its crack point + 2
+- **THEN** A opens to its crack point + 6 and B to its crack point + 1
 
 ### Requirement: Automatic widening
 While the demand is 100 %, the TRV is calibrated, at the top of its range, not limited, clearly warmer than the room, and its onboard temperature has been level for the hold time below the limit minus the release margin, the integration SHALL try a range one third wider (at least 1 %), up to the maximum range (expert setting, default 30 %). It SHALL keep the wider range if the onboard temperature rises by at least the range gain within the hold time, and otherwise return and wait 7 days before the next trial. When a widened range or a trial reaches the onboard limit, the range SHALL go back below that opening, but not below the room's setting, and the next trial SHALL wait 7 days.
@@ -19,9 +19,9 @@ While the demand is 100 %, the TRV is calibrated, at the top of its range, not l
 - **THEN** the range widens step by step until opening further no longer warms the radiator
 
 #### Scenario: Narrow valve
-- **GIVEN** a valve with full flow at crack point + 2
-- **WHEN** a trial at + 3 gives no rise
-- **THEN** the range returns to 2 and no trial runs for 7 days
+- **GIVEN** a valve with full flow at crack point + 1
+- **WHEN** a trial at + 2 gives no rise
+- **THEN** the range returns to 1 and no trial runs for 7 days
 
 #### Scenario: Range reaches the onboard limit
 - **GIVEN** crack point 20 and an automatic range of 5 %

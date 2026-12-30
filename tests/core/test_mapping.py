@@ -7,13 +7,13 @@ from core.mapping import Band, WriteGate, apply_cap, map_demand, valve_pair
 
 # Requirement: Control band definition
 def test_default_band_crack_21():
-    band = Band(21)
+    band = Band(21, open_span=2)
     assert band.closed == 20
     assert band.full == 23
 
 
 def test_band_clamped_at_zero():
-    assert Band(0, closed_offset=1).closed == 0
+    assert Band(0, closed_offset=1, open_span=2).closed == 0
 
 
 def test_band_clamped_at_100():
@@ -23,17 +23,17 @@ def test_band_clamped_at_100():
 # Requirement: Demand to opening mapping
 @pytest.mark.parametrize("demand,expected", [(0, 20), (10, 21), (50, 22), (90, 23)])
 def test_mapping_crack_21(demand, expected):
-    assert map_demand(demand, Band(21)) == expected
+    assert map_demand(demand, Band(21, open_span=2)) == expected
 
 
 def test_smallest_demand_opens_valve():
-    band = Band(21)
+    band = Band(21, open_span=2)
     assert map_demand(0, band) == band.closed
     assert map_demand(1, band) == 21
 
 
 def test_equal_width_steps_and_monotonic():
-    band = Band(21)
+    band = Band(21, open_span=2)
     openings = [map_demand(d, band) for d in range(1, 101)]
     assert openings == sorted(openings)
     assert openings.count(21) == 33
@@ -45,8 +45,8 @@ def test_equal_width_steps_and_monotonic():
 
 
 def test_crack_change_with_steady_demand():
-    assert map_demand(50, Band(21)) == 22
-    assert map_demand(50, Band(22)) == 23
+    assert map_demand(50, Band(21, open_span=2)) == 22
+    assert map_demand(50, Band(22, open_span=2)) == 23
 
 
 def test_cap_applies():
@@ -83,3 +83,9 @@ def test_new_intended_value_writes_immediately():
     gate = WriteGate(retry_interval_s=300)
     gate.mark_written(22, now=0)
     assert gate.should_write(23, 22, 78, now=10) is True
+
+
+def test_default_band_is_one_percent_wide():
+    band = Band(10)
+    assert (band.closed, band.full) == (9, 11)
+    assert [map_demand(d, band) for d in (0, 1, 49, 51, 100)] == [9, 10, 10, 11, 11]

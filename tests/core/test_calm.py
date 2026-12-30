@@ -2,7 +2,7 @@
 
 from core.mapping import Band, CalmStepper, MoveCounter
 
-B = Band(21)
+B = Band(21, open_span=2)
 H = 10.0
 MIN30 = 30 * 60.0
 
@@ -50,7 +50,7 @@ def test_close_only_at_zero_demand():
 
 def test_crack_change_moves_with_band():
     s = at(1)
-    assert s.update(50, Band(22), 100.0, H, MIN30) == 23
+    assert s.update(50, Band(22, open_span=2), 100.0, H, MIN30) == 23
 
 
 def test_move_counter():

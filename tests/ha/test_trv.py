@@ -1,10 +1,12 @@
 """Per-TRV behaviour inside a room (specs: valve-command-mapping, trv-setup, crack-point-learning)."""
 
 from dataclasses import replace
+from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
-from pytest_homeassistant_custom_component.common import async_capture_events, async_mock_service
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_capture_events, async_fire_time_changed, async_mock_service
 
 from custom_components.trv_crack_point.const import DOMAIN
 
@@ -122,7 +124,9 @@ async def test_recalibrate(hass: HomeAssistant):
         "button", "press", {"entity_id": A.ours("button", "recalibrate_valve")}, blocking=True
     )
     await hass.async_block_till_done()
-    assert openings(calls) == [100, 0, 22]
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=1))
+    await hass.async_block_till_done()
+    assert openings(calls) == [100, 0, 23, 22]  # up again from above
     assert any("recalibrated" in e.data["message"] for e in events)
 
 
@@ -241,7 +245,8 @@ async def test_new_trv_searches_crack_point_by_itself(hass: HomeAssistant, freez
         openings_seen.append(c.calibration.opening)
         await tick(hass, freezer, 1)
         assert len(openings_seen) < 300
-    assert [openings_seen.count(o) for o in range(6, 13)] == [30] * 7
+    # The test clock may end a lift only with the next minute.
+    assert all(openings_seen.count(o) in (30, 31) for o in range(6, 13))
     await _hold(hass, freezer, 1.5)
     assert c.calibration is None
     assert c.learner.calibrated and c.learner.crack == 13 and c.learner.bounds == (10, 16)
@@ -500,3 +505,95 @@ async def test_cold_trv_above_its_crack_point_raises_it_only_while_another_is_ho
     await tick(hass, freezer, 125)
     assert cold.learner.crack == 22
     assert cold.learner.history[-1]["cause"] == "no flow"
+
+
+async def _seconds(hass: HomeAssistant, freezer, seconds: int) -> None:
+    freezer.tick(timedelta(seconds=seconds))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+
+async def _closed(hass: HomeAssistant, freezer, entry) -> None:
+    """Open and close the valve once, so that it really is closed."""
+    for demand in (50, 0):
+        fix_demand(entry, demand)
+        await _seconds(hass, freezer, 11)
+
+
+async def test_lift_out_of_the_closed_position(hass: HomeAssistant, freezer):
+    """Scenario: Closed valve starts to heat. Up to the top of the band, 10 s later down to its position."""
+    entry = await setup_room(hass)
+    calls = follow_writes(hass)
+    await _closed(hass, freezer, entry)
+    calls.clear()
+    fix_demand(entry, 10)
+    await hass.async_block_till_done()
+    assert openings(calls) == [23] and trv_of(entry).applied == 21
+    trv_of(entry).evaluate(observe=False)  # nothing else is sent meanwhile
+    await _seconds(hass, freezer, 5)
+    assert openings(calls) == [23]
+    await _seconds(hass, freezer, 6)
+    assert openings(calls) == [23, 21]
+    fix_demand(entry, 50)  # already open: straight there
+    await _seconds(hass, freezer, 11)
+    assert openings(calls) == [23, 21, 22]
+    fix_demand(entry, 0)
+    fix_demand(entry, 100)  # the top itself needs no second move
+    await _seconds(hass, freezer, 11)
+    assert openings(calls)[-1] == 23
+
+
+async def test_lift_ends_where_the_valve_is_wanted_now(hass: HomeAssistant, freezer):
+    """Scenario: Heating stops during the lift."""
+    entry = await setup_room(hass)
+    calls = follow_writes(hass)
+    await _closed(hass, freezer, entry)
+    calls.clear()
+    fix_demand(entry, 10)
+    await hass.async_block_till_done()
+    fix_demand(entry, 0)
+    await hass.async_block_till_done()
+    assert openings(calls) == [23]
+    await _seconds(hass, freezer, 11)
+    assert openings(calls) == [23, 20]
+
+
+async def test_unload_during_a_lift_leaves_the_valve_in_position(hass: HomeAssistant, freezer):
+    entry = await setup_room(hass)
+    calls = follow_writes(hass)
+    await _closed(hass, freezer, entry)
+    fix_demand(entry, 10)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert openings(calls)[-2:] == [23, 21]
+
+
+async def test_calibration_reaches_every_step_from_above(hass: HomeAssistant, freezer):
+    """Scenario: Step up in a calibration. 2 % above the step first, also for the start opening."""
+    entry = await setup_room(hass, room=20.0)
+    calls = follow_writes(hass)
+    set_onboard(hass, 20.5)
+    trv_of(entry).press_calibrate()
+    await hass.async_block_till_done()
+    calls.clear()
+    while trv_of(entry).calibration.opening < 20:
+        await tick(hass, freezer, 1)
+    await _seconds(hass, freezer, 11)
+    assert openings(calls) == [21, 19, 22, 20]
+
+
+async def test_default_range(hass: HomeAssistant, freezer):
+    """Scenario: Default band. A new TRV opens to 1 % above its crack point, and boost to 1 % above that."""
+    entry = await setup_room(hass)
+    calls = follow_writes(hass)
+    c = trv_of(entry)
+    assert c.valve_range == 1 and hass.states.get(A.ours("number", "valve_range")).state == "1"
+    calls.clear()
+    seen = []
+    for demand in (100, 0, 10, 49, 60, 100):
+        fix_demand(entry, demand)
+        await tick(hass, freezer, 31)
+        seen.append(c.applied)
+    assert seen == [22, 20, 21, 21, 22, 22]
+    assert openings(calls)[1:4] == [20, 22, 21]  # out of closed through the top, which is 1 % above

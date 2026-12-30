@@ -11,9 +11,8 @@ about ±1 % over time. For each room, this integration:
   outdoor term when you give it an outdoor sensor. The result is one demand (0–100 %).
 - **maps that demand onto each TRV's narrow band** around its own crack point:
   - 0 % → crack − 1 (closed)
-  - 1–33 % → crack
-  - 34–66 % → crack + 1
-  - 67–100 % → crack + 2
+  - 1–49 % → crack
+  - 50–100 % → crack + 1
 - **widens that band for valves that need more**, one TRV at a time (see Valve range).
 - **looks 3 hours ahead** when you give it a weather entity with an hourly forecast.
 - **finds each crack point by itself.** The first time the room is below target while heating, a
@@ -107,9 +106,8 @@ On the integration's page, open the room's gear (the room's device page links th
   demand, until it is 1 K above.
 - **Boost:** preset boost heats the room at 100 % demand for at most 30 minutes, or until it is 2 K above its target
   (or above its temperature at the start, if that was higher). Then the preset or target from before returns. Both values
-  are in the global settings. Each TRV opens at once to 1 % above the top of its own valve range, and **its onboard limit is off** meanwhile,
-  so the return water can get hotter than usual. When the boost ends the limit applies again, and heat from the boost does not count
-  as a lesson for it. Preset none stops a boost;
+  are in the global settings. Each TRV opens at once to 1 % above the top of its own valve range, and its onboard limit still applies, but the
+  boost heats closer to it than normal heating does. So it uses a little more heat, and what the TRV learned about its limit is kept. Preset none stops a boost;
   any other preset or target, also from a schedule, ends it and applies instead. An open window pauses the
   heat while the time runs on. Boost can't start while the room is off or a TRV is calibrating.
 - **Open window** (off by default; global settings, the same for all rooms): when a room gets 1 K colder within
@@ -204,7 +202,7 @@ points and the 1 K are in the same settings.
 
 ## Valve range
 
-Each TRV starts with a range of 2 % above its crack point (expert setting) and widens it by itself:
+Each TRV starts with a range of 1 % above its crack point (expert setting) and widens it by itself:
 
 - When the room needs 100 % heat, the TRV is at the top of its range and its onboard temperature
   has been level for 30 minutes, it tries a third more (at least 1 %).
@@ -227,6 +225,9 @@ The goal is a valve that sits still at the lowest opening that holds the room:
 
 Each TRV's learning status shows its valve moves today and yesterday, by cause.
 
+**Opening from above:** a valve that leaves its closed position first opens to the top of its range for 10 seconds and then goes down
+to its position. That loosens a sticky pin, at the cost of one more move. In a calibration, every step up first goes 2 % further.
+
 ## Valve exercise
 
 Against sticking, only when it is below 10 °C outside (global settings):
@@ -241,11 +242,12 @@ stroke runs at the next 09:00 when it is cold enough.
 
 ## Status page
 
-**TRV status** in the sidebar shows every room and its TRVs, with curves over the last 4, 12 or 24 hours:
+**TRV status** in the sidebar shows every room and its TRVs, with curves over the last 4, 12 or 24 hours. It is dark in every theme.
+At the top is one tile per room, which goes to that room. The icon is that of the room's thermostat, or else of its area in Home Assistant.
 
 - **Room:** temperature from the room sensor, what the demand is made of, the next preheat and what it has learned, and the schedule.
 - **TRV:** onboard temperature with its limit, and the valve opening as steps with their number. The valve has its own scale,
-  so 1 % is easy to see. Below: how often the valve moved and its last full exercise.
+  so 1 % is easy to see. Under *Details*: how often the valve moved and its last full exercise.
 - **Links:** the limit, crack point, valve range and target open Home Assistant's own dialog, where you change them.
   Administrators also get links to the devices and settings.
 

@@ -39,6 +39,22 @@ Once a day, only at the exercise time, when the outdoor temperature is below the
 - **WHEN** the monthly full stroke runs
 - **THEN** it counts as that day's daily move
 
+### Requirement: Valve opens from above
+A valve that leaves its closed position SHALL first open to the top of its control band, stay there for the recalibration delay (default 10 seconds) and then go down to its position. In a calibration, the start opening and every step up MUST first open 2 % further in the same way. Nothing else is sent to the TRV meanwhile, and the move down goes to the opening wanted at that time. Steps within the band while the valve is open MUST go straight there.
+
+#### Scenario: Closed valve starts to heat
+- **GIVEN** crack point 19, valve range 2 and a valve closed at 18 %
+- **WHEN** the demand asks for 19 %
+- **THEN** the valve goes to 21 % and 10 seconds later to 19 %
+
+#### Scenario: Step up in a calibration
+- **WHEN** a calibration goes from 19 to 20 %
+- **THEN** the valve goes to 22 % and then to 20 %, and the hold counts from when the TRV reports 20 %
+
+#### Scenario: Heating stops during the lift
+- **WHEN** the demand falls to 0 % while the valve is at the top
+- **THEN** it goes down to its closed position
+
 ### Requirement: Exercise does not disturb learning or limits
 During an exercise, the TRV's crack point learning SHALL be paused and its current hold discarded, as for a valve recalibration. Preheat learning MUST discard a cycle that includes a full stroke. A daily move MUST NOT exceed the onboard limit's cap: a TRV being capped goes no higher than its cap.
 

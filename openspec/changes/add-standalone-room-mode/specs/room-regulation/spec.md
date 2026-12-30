@@ -86,7 +86,7 @@ In heat mode the room SHALL compute one demand (0–100 %) per regulation cycle 
 - **THEN** the demand is 0 % and every TRV in the room goes to its closed position (crack point − 1), not to 0
 
 ### Requirement: Boost
-The room thermostat SHALL offer a preset boost. It MUST give a demand of 100 % for at most the boost time (global setting, default 30 minutes), or until the room is the boost rise (global setting, default 2 K) above its target, or above its temperature at the start if that was higher. The room MUST then return to the preset or target from before. Every TRV MUST go at once to 1 % above the top of its own control band, and its onboard temperature limit MUST NOT apply while the boost heats. The limit MUST apply again as soon as the boost ends, and what it learned before MUST be kept. Any other preset or target MUST end the boost and apply instead; preset none MUST only end it. An open window MUST pause the heating while the boost time runs on. A boost MUST survive a restart. It MUST be refused while the room is off or a TRV calibrates, and no calibration or preheat starts during it.
+The room thermostat SHALL offer a preset boost. It MUST give a demand of 100 % for at most the boost time (global setting, default 30 minutes), or until the room is the boost rise (global setting, default 2 K) above its target, or above its temperature at the start if that was higher. The room MUST then return to the preset or target from before. Every TRV MUST go at once to 1 % above the top of its own control band, and its onboard temperature limit MUST apply. The boost MUST heat closer to that limit than normal heating: it looks 10 minutes ahead instead of 25, starts without the ceiling learned before, and opens again 1 K below the limit. What normal heating learned MUST be kept, and the boost MUST NOT add to it. Any other preset or target MUST end the boost and apply instead; preset none MUST only end it. An open window MUST pause the heating while the boost time runs on. A boost MUST survive a restart. It MUST be refused while the room is off or a TRV calibrates, and no calibration or preheat starts during it.
 
 #### Scenario: Boost for its full time
 - **GIVEN** a room in eco at 20 °C
@@ -98,8 +98,8 @@ The room thermostat SHALL offer a preset boost. It MUST give a demand of 100 % f
 - **THEN** the boost ends within a minute and the preset from before returns
 
 #### Scenario: Boost at the onboard limit
-- **WHEN** a TRV passes its onboard temperature limit during a boost
-- **THEN** its valve stays open until the boost ends, and is then throttled
+- **WHEN** a TRV reaches its onboard temperature limit during a boost
+- **THEN** its valve is throttled while the boost goes on for the other TRVs
 
 #### Scenario: Schedule during a boost
 - **WHEN** a schedule switches the room to comfort during a boost

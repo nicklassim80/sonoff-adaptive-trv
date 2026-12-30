@@ -111,6 +111,9 @@ PRESET_NONE: Final = "none"
 PRESETS: Final = [PRESET_COMFORT, PRESET_ECO, PRESET_AWAY]
 BOOST_MAX_C: Final = 30.0  # highest target of the thermostat
 BOOST_EXTRA: Final = 1  # % a boosted valve opens above its band
+BOOST_AHEAD_S: Final = 10 * 60.0  # a boost looks this far ahead for the onboard limit, normal heating 25 min
+BOOST_MARGIN_K: Final = 1.0  # and opens again this far below it
+CALIBRATION_LIFT: Final = 2  # % a calibration opens above each step first
 PRESET_KEYS: Final = {PRESET_COMFORT: CONF_COMFORT, PRESET_ECO: CONF_ECO, PRESET_AWAY: CONF_AWAY}
 
 # Preset temperatures: in the global settings, and optionally a room's own.
@@ -126,7 +129,7 @@ BASIC_DEFAULTS: Final[dict] = {
 EXPERT_SECTIONS: Final[dict[str, dict]] = {
     "valve_band": {
         CONF_CLOSED_OFFSET: 1,
-        CONF_OPEN_SPAN: 2,
+        CONF_OPEN_SPAN: 1,
         CONF_RANGE_MAX: 30,
         CONF_RANGE_GAIN_K: 0.3,
         CONF_HYSTERESIS: 10.0,

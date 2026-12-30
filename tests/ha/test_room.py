@@ -305,10 +305,10 @@ async def test_first_of_month_stroke(hass: HomeAssistant, freezer):
     await hass.async_block_till_done()
     events = async_capture_events(hass, "logbook_entry")
     await tick(hass, freezer, 10)  # 09:00
-    assert openings(calls, A)[-3:] == [100, 0, 21]
+    assert openings(calls, A)[-4:] == [100, 0, 23, 21]
     assert 100 not in openings(calls, B)
     await tick(hass, freezer, 2)  # 09:02
-    assert openings(calls, B)[-3:] == [100, 0, 21]
+    assert openings(calls, B)[-4:] == [100, 0, 23, 21]
     strokes = [e for e in events if "full stroke" in e.data["message"]]
     assert len(strokes) == 2
     assert any("full stroke" in (line.get("message") or "") for line in entry.runtime_data.roomlog.lines)

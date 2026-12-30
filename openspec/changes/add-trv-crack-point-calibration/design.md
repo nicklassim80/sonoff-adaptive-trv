@@ -32,7 +32,7 @@ VTherm's opening entity for each underlying is re-pointed to a virtual `number` 
 - *Alternatives*: (a) VTherm plugin via `vtherm_api`: tightest, but tied to an unstable API and to VTherm's release cycle. (b) Rewriting VTherm's `min/max_opening_degrees` through its options flow programmatically: fragile, rewrites every TRV of the thermostat, and reloads VTherm on every change. Both rejected.
 
 ### D2. Mapping in whole-percent steps; closed position is C − 1, not 0
-With defaults, the band is four positions: C−1 (closed), C, C+1, C+2. Demand > 0 is split into equal thirds over C…C+2, so the smallest non-zero demand always cracks the valve open.
+With defaults, the band is three positions: C−1 (closed), C, C+1. Demand > 0 is split into equal halves over C and C+1, so the smallest non-zero demand always cracks the valve open.
 - *Why C−1 rather than 0*: the motor travels less (faster response, less battery), and a leak at the closed position becomes visible. That is the signal used to learn that the crack point has drifted down. Leak risk is bounded by learning (D4) and the user can set the closed offset larger.
 - *Alternative*: continuous mapping with dithering in time. Deferred (Non-Goals) because every extra step change costs battery and the TRVZB only accepts integer percent.
 

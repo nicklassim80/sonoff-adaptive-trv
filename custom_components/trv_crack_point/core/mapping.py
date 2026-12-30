@@ -15,7 +15,7 @@ class Band:
 
     crack: int
     closed_offset: int = 1
-    open_span: int = 2
+    open_span: int = 1
 
     @property
     def crack_clamped(self) -> int:

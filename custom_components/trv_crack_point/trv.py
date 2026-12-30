@@ -6,17 +6,21 @@ import asyncio
 import re
 import logging
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, State, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    BOOST_AHEAD_S,
     BOOST_EXTRA,
+    BOOST_MARGIN_K,
+    CALIBRATION_LIFT,
     CONF_CALIBRATION,
     CONF_CLOSED_OFFSET,
     CONF_CLOSING,
@@ -164,6 +168,7 @@ class TrvController:
             suggested=initial is not None,
         )
         self.limiter = Limiter()
+        self.boost_limiter: Limiter | None = None  # only while a boost heats; what it learns ends with it
         self.stepper = CalmStepper()
         self.moves = MoveCounter()
         self.exercise = ExercisePlanner()
@@ -204,7 +209,8 @@ class TrvController:
         self._unsubs: list[Callable[[], None]] = []
         self._listeners: list[Callable[[], None]] = []
         self._tasks: set[asyncio.Task] = set()
-        self._writing = False
+        self._lift_to: int | None = None  # open to this first, then down to the position
+        self._lift_timer: Callable[[], None] | None = None  # the valve is up there now
 
     # ------------------------------------------------------------------ settings
 
@@ -300,6 +306,11 @@ class TrvController:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        if self._lift_timer is not None:  # don't leave the valve up there
+            self._lift_timer()
+            self._lift_timer = None
+            if self.applied is not None:
+                await self._send_pair(self.applied, CAUSE_REGULATION)
         for task in list(self._tasks):
             task.cancel()
         kept = [c.get(CONF_TRV) for c in self.room.entry.options.get(CONF_TRVS, [])]
@@ -394,7 +405,7 @@ class TrvController:
 
     @callback
     def press_recalibrate(self) -> None:
-        if self.recalibrating or self.exercising or self.hand is not None:
+        if self.recalibrating or self.exercising or self._lift_timer is not None or self.hand is not None:
             return
         self._spawn(self._recalibrate())
 
@@ -470,7 +481,8 @@ class TrvController:
 
     @property
     def cap(self) -> int | None:
-        return None if self.room.boost_heating else self.limiter.cap(self.band)
+        limiter = self.boost_limiter if self.room.boost_heating else self.limiter
+        return None if limiter is None else limiter.cap(self.band)
 
     @property
     def limited(self) -> bool:
@@ -596,7 +608,7 @@ class TrvController:
                     if self.calibration.opening > step[1]:
                         why = f"no flow at {step[1]} %" if step[1] else "the radiator has cooled"
                         change = f"{raw:.1f}" if before is None else f"{before:.1f} → {raw:.1f}"
-                        self._log(f"{why} (onboard {change} °C): valve opens to {self.calibration.opening} %")
+                        self._log(f"{why} (onboard {change} °C): valve opens to {self._top_of_step()} %, then back to {self.calibration.opening} %")
                     self._save()
             if self.calibration is not None and self.calibration.active:
                 self.mapped = self.applied = self.calibration.opening
@@ -624,13 +636,16 @@ class TrvController:
         if self.room.others_calibrating(self):  # as little heat as possible while they measure
             self.mapped = min(self.mapped, band.crack_clamped)
         margin = float(self.opt(CONF_LIMIT_MARGIN))
-        if self.room.boost_heating:
-            self.mapped = applied = min(100, band.full + BOOST_EXTRA)
+        settle_s = float(self.opt(CONF_LIMIT_SETTLE_MIN)) * 60
+        if self.room.boost_heating:  # closer to the onboard limit than usual, but not past it
+            if self.boost_limiter is None:
+                self.boost_limiter = Limiter(ahead_s=BOOST_AHEAD_S, trend=self.limiter.trend)
+            self.mapped = min(100, band.full + BOOST_EXTRA)
             self.limiter.suspend(now, raw)
+            applied = self.boost_limiter.update(now, raw, self.limit, BOOST_MARGIN_K, settle_s, self.mapped, band)
         else:
-            applied = self.limiter.update(
-                now, raw, self.limit, margin, float(self.opt(CONF_LIMIT_SETTLE_MIN)) * 60, self.mapped, band
-            )
+            self.boost_limiter = None
+            applied = self.limiter.update(now, raw, self.limit, margin, settle_s, self.mapped, band)
         if self.limiter.too_hot is not None:
             self._too_hot(self.limiter.too_hot, now, band, raw)
         limiting = applied < self.mapped
@@ -734,6 +749,10 @@ class TrvController:
         self._save()
         return self.valve_range != before
 
+    def _top_of_step(self) -> int:
+        assert self.calibration is not None
+        return min(100, self.calibration.opening + CALIBRATION_LIFT)
+
     def _finish_calibration(self, outcome) -> None:
         assert self.calibration is not None
         self.calibration = None
@@ -784,7 +803,7 @@ class TrvController:
     def exercise_tick(self, local, outdoor: float | None) -> str | None:
         """Called every minute by the room; returns the kind of exercise started, if any."""
         now = self._now()
-        busy = self.busy or self.hand is not None or self.room.window.open or not self.trv_available or not self.room.exercise_slot_free(self)
+        busy = self.busy or self._lift_timer is not None or self.hand is not None or self.room.window.open or not self.trv_available or not self.room.exercise_slot_free(self)
         kind = self.exercise.due(local, now, outdoor, self._exercise_settings(), busy)
         if kind is None:
             self.exercise_note = self._exercise_note()
@@ -813,6 +832,10 @@ class TrvController:
                 await self._send_pair(0, CAUSE_EXERCISE)
                 self._log("monthly full stroke (100 % → 0 %)")
                 self.room.preheat_invalidate()
+                if self.band.closed < before < self.band.full:
+                    await asyncio.sleep(delay)
+                    await self._send_pair(self.band.full, CAUSE_EXERCISE)
+                    await asyncio.sleep(delay)
             else:
                 top = self.band.full
                 cap = self.cap
@@ -986,9 +1009,10 @@ class TrvController:
 
     def _write(self, opening: int | None, now: float, cause: str) -> None:
         if opening is not None and opening != self.moved_to:
+            self._lift_to = self._lift(self.moved_to, opening, cause)
             self.moved_to, self.moved_at, self.moved_temp = opening, now, self.reading.raw
             self._save()
-        if opening is None or self._writing:
+        if opening is None or self._lift_timer is not None:  # lifted: `_lower` goes to the newest opening
             return
         op_state = self.hass.states.get(self.opening_entity)
         if not available(op_state):
@@ -996,9 +1020,37 @@ class TrvController:
         reported_open = _float(op_state)
         reported_close = _float(self.hass.states.get(self.closing_entity)) if self.closing_entity else None
         if not self.write_gate.should_write(self._pair(opening), reported_open, reported_close, now):
+            self._lift_to = None
+            return
+        top, self._lift_to = self._lift_to, None
+        if top is not None and self.hand is None:
+            self._lift_timer = async_call_later(
+                self.hass, float(self.opt(CONF_RECAL_DELAY_S)), partial(self._lower, cause)
+            )
+            self._spawn(self._send_pair(top, cause))
             return
         self.write_gate.mark_written(self._pair(opening), now)
         self._spawn(self._send_pair(opening, cause))
+
+    def _lift(self, before: int | None, opening: int, cause: str) -> int | None:
+        """How far to open first on the way up, so a sticky pin comes loose and the position is reached from above.
+
+        Out of the closed position: to the top of the band. In a calibration: `CALIBRATION_LIFT` above every step up.
+        """
+        if before is None or opening <= before:
+            return None
+        if cause == MOVE_CALIBRATION:
+            return min(100, opening + CALIBRATION_LIFT)
+        band = self.band
+        return band.full if before <= band.closed < opening < band.full else None
+
+    @callback
+    def _lower(self, cause: str, _now: Any = None) -> None:
+        self._lift_timer = None
+        if self.applied is None or self.recalibrating or self.exercising:
+            return  # those place the valve themselves
+        self.write_gate.mark_written(self._pair(self.applied), self._now())
+        self._spawn(self._send_pair(self.applied, cause))
 
     def _count(self, opening: int, cause: str) -> None:
         if opening != self._last_sent:
@@ -1021,6 +1073,7 @@ class TrvController:
             await asyncio.sleep(float(self.opt(CONF_RECAL_DELAY_S)))
             await self._send_pair(0, MOVE_CALIBRATION)
             self._log("valve recalibrated (100 % → 0 %)")
+            self.moved_to = 0  # so the way back up is a lift
         finally:
             self.recalibrating = False
             self.write_gate.reset()
